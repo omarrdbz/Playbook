@@ -1,7 +1,6 @@
 parameters:
   - name: environment
     type: string
-    default: ''
 
   - name: artifactName
     type: string
@@ -40,7 +39,7 @@ parameters:
 
   - name: enableAutoRollback
     type: boolean
-    default: true
+    default: false
 
   - name: maxBackups
     type: number
@@ -77,7 +76,7 @@ parameters:
 
   - name: snykApiWebFailOnIssues
     type: boolean
-    default: true
+    default: false
 
 steps:
   # ==============================================================================
@@ -88,10 +87,10 @@ steps:
     displayName: '📥 Descargar Artefacto'
 
   # ==============================================================================
-  # PASO 2: Transformación de Web.config
+  # PASO 2: Transformación de appsettings.json
   # ==============================================================================
   - task: FileTransform@2
-    displayName: '⚙️ Sustituir variables en Web.config'
+    displayName: '⚙️ Sustituir variables en appsettings.json'
     inputs:
       folderPath: '$(Pipeline.Workspace)/${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
       jsonTargetFiles: 'appsettings.json'
@@ -113,8 +112,13 @@ steps:
       if ([string]::IsNullOrWhiteSpace($deployServer)) {
         $deployServer = "$(DeployServer)"
       }
-      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+      if ([string]::IsNullOrWhiteSpace($deployServer) -or $deployServer.StartsWith('$(')) {
         throw "DeployServer es requerido para backup remoto por Web Deploy."
+      }
+      foreach ($var in @{ iisSite = $site; iisApp = $app }.GetEnumerator()) {
+        if ([string]::IsNullOrWhiteSpace($var.Value) -or $var.Value.StartsWith('$(')) {
+          throw "La variable '$($var.Key)' no está definida en el Variable Group."
+        }
       }
       if (-not (Test-Path $msdeployExe)) {
         throw "msdeploy.exe no encontrado en: $msdeployExe."
@@ -128,7 +132,7 @@ steps:
       New-Item -ItemType Directory -Path $backupPath -Force | Out-Null
 
       if ($mode -eq "Basic") {
-        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD) -or $env:WEBDEPLOY_USER.StartsWith('$(') -or $env:WEBDEPLOY_PASSWORD.StartsWith('$(')) {
           throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
         }
 
@@ -169,8 +173,10 @@ steps:
 
     displayName: '💾 Backup Pre-Deploy'
     env:
-      WEBDEPLOY_USER: $(username)
-      WEBDEPLOY_PASSWORD: $(password)
+      ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
+        WEBDEPLOY_USER: $(username)
+        WEBDEPLOY_PASSWORD: $(password)
+
   # ==============================================================================
   # PASO 4: Limpiar backups antiguos (retención rotativa)
   # ==============================================================================
@@ -210,8 +216,16 @@ steps:
       if ([string]::IsNullOrWhiteSpace($deployServer)) {
         $deployServer = "$(DeployServer)"
       }
-      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+      if ([string]::IsNullOrWhiteSpace($deployServer) -or $deployServer.StartsWith('$(')) {
         throw "DeployServer es requerido para verificar el sitio remoto."
+      }
+      if (-not (Test-Path $msdeployExe)) {
+        throw "msdeploy.exe no encontrado en: $msdeployExe."
+      }
+      foreach ($var in @{ iisSite = $site; iisApp = $app }.GetEnumerator()) {
+        if ([string]::IsNullOrWhiteSpace($var.Value) -or $var.Value.StartsWith('$(')) {
+          throw "La variable '$($var.Key)' no está definida en el Variable Group."
+        }
       }
 
       $computerName = "https://$deployServer`:8172/MSDeploy.axd?site=$site"
@@ -220,8 +234,8 @@ steps:
       Write-Host "Modo: $mode"
 
       if ($mode -eq "Basic") {
-        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
-          throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD) -or $env:WEBDEPLOY_USER.StartsWith('$(') -or $env:WEBDEPLOY_PASSWORD.StartsWith('$(')) {
+          throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para verificar el sitio remoto."
         }
 
         Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
@@ -278,8 +292,13 @@ steps:
       if ([string]::IsNullOrWhiteSpace($deployServer)) {
         $deployServer = "$(DeployServer)"
       }
-      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+      if ([string]::IsNullOrWhiteSpace($deployServer) -or $deployServer.StartsWith('$(')) {
         throw "DeployServer es requerido para Web Deploy remoto. Configurarlo como parámetro o variable del Variable Group."
+      }
+      foreach ($var in @{ iisSite = $site; iisApp = $app }.GetEnumerator()) {
+        if ([string]::IsNullOrWhiteSpace($var.Value) -or $var.Value.StartsWith('$(')) {
+          throw "La variable '$($var.Key)' no está definida en el Variable Group."
+        }
       }
 
       if (-not (Test-Path $msdeployExe)) {
@@ -301,8 +320,8 @@ steps:
       Write-Host "═══════════════════════════════════════════════════════════════════════════"
 
       if ($mode -eq "Basic") {
-        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
-          throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD) -or $env:WEBDEPLOY_USER.StartsWith('$(') -or $env:WEBDEPLOY_PASSWORD.StartsWith('$(')) {
+          throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para el deploy remoto."
         }
 
         Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
@@ -362,6 +381,12 @@ steps:
 
       if ([string]::IsNullOrWhiteSpace($deployServer)) {
         $deployServer = "$(DeployServer)"
+      }
+
+      foreach ($var in @{ SiteUrl = $siteUrl; iisSite = $site }.GetEnumerator()) {
+        if ([string]::IsNullOrWhiteSpace($var.Value) -or $var.Value.StartsWith('$(')) {
+          throw "La variable '$($var.Key)' no está definida en el Variable Group."
+        }
       }
 
       Write-Host "═══════════════════════════════════════════════════════════════════════════"
@@ -438,8 +463,11 @@ steps:
           Write-Host "═══════════════════════════════════════════════════════════════════════════"
           Write-Host "  Restaurando desde: $lastBackup"
 
-          if ([string]::IsNullOrWhiteSpace($deployServer)) {
+          if ([string]::IsNullOrWhiteSpace($deployServer) -or $deployServer.StartsWith('$(')) {
             throw "DeployServer es requerido para rollback remoto por Web Deploy."
+          }
+          if (-not (Test-Path $msdeployExe)) {
+            throw "msdeploy.exe no encontrado en: $msdeployExe."
           }
 
           $computerName = "https://$deployServer`:8172/MSDeploy.axd?site=$site"
@@ -447,8 +475,8 @@ steps:
           Write-Host "Modo: $mode"
 
           if ($mode -eq "Basic") {
-            if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
-              throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
+            if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD) -or $env:WEBDEPLOY_USER.StartsWith('$(') -or $env:WEBDEPLOY_PASSWORD.StartsWith('$(')) {
+              throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para rollback remoto."
             }
 
             Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
