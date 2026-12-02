@@ -1,0 +1,14 @@
+name: '$(Date:yyyyMMdd).$(Rev:r)'
+
+trigger: none
+
+pr: none
+
+stages:
+  - template: ../Templates/stage-backup-cd.yml
+    parameters:
+      environment: 'PROD_MiAppApi'
+      pool: 'Pool-Dummy-PRD'
+      variableGroupCD: 'vg-miapp-api-cd-prod'
+      variableGroupSecrets: 'vg-miapp-webdeploy-secrets-prod'
+      backupPath: 'C:\deploy-backups\MiAppApi\PROD'
