@@ -87,14 +87,19 @@ steps:
     displayName: '📥 Descargar Artefacto'
 
   # ==============================================================================
-  # PASO 2: Transformación de appsettings.json
+  # PASO 2: Creación de .ENV
   # ==============================================================================
-  - task: FileTransform@2
-    displayName: '⚙️ Sustituir variables en appsettings.json'
+  - task: PowerShell@2
+    displayName: 'Generar .env'
     inputs:
-      folderPath: '$(Pipeline.Workspace)/${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
-      jsonTargetFiles: 'appsettings.json'
-      errorOnInvalidSubstitution: true
+        targetType: inline
+        script: |
+            @"
+            DB_USER=$(DB_USER)
+            DB_PASSWORD=$(DB_PASSWORD)
+            DB_SERVER=$(DB_SERVER)
+            DB_DATABASE=$(DB_DATABASE)
+            "@ | Set-Content "$(Pipeline.Workspace)\.env"
 
   # ==============================================================================
   # PASO 3: Backup pre-deploy

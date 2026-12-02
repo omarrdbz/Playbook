@@ -1,0 +1,196 @@
+parameters:
+  - name: runTests
+    type: boolean
+    default: false
+
+  - name: testResultsPattern
+    type: string
+    default: '**/junit*.xml'
+
+  - name: nodeVersion
+    type: string
+    default: '20.x'
+
+  - name: packageManager
+    type: string
+    default: 'npm'
+    values:
+      - npm
+      - yarn
+
+  - name: buildScript
+    type: string
+    default: ''
+
+  - name: testScript
+    type: string
+    default: 'test'
+
+  - name: enableSnykSCA
+    type: boolean
+    default: false
+
+  - name: snykServiceConnection
+    type: string
+    default: 'sc-snyk'
+
+  - name: snykFailOnIssues
+    type: boolean
+    default: false
+
+  - name: enableNativeDependencyScan
+    type: boolean
+    default: true
+
+  - name: nativeDependencySeverityThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - moderate
+      - high
+      - critical
+
+  - name: nativeDependencyFailOnIssues
+    type: boolean
+    default: false
+
+  - name: enableFortifyPackage
+    type: boolean
+    default: false
+
+  - name: fortifyBuildId
+    type: string
+    default: ''
+
+  - name: additionalValidationSteps
+    type: stepList
+    default: []
+
+steps:
+  # ==============================================================================
+  # SECCIÓN 1: Información del PR
+  # ==============================================================================
+  - powershell: |
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  BUILD VALIDATION - PR"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Build Reason:   $(Build.Reason)"
+      Write-Host "  Source Branch:  $(System.PullRequest.SourceBranch)"
+      Write-Host "  Target Branch:  $(System.PullRequest.TargetBranch)"
+      Write-Host "  Pull Request:   $(System.PullRequest.PullRequestId)"
+      Write-Host "  Repository:     $(Build.Repository.Name)"
+      Write-Host "  Commit:         $(Build.SourceVersion)"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+    displayName: '📋 Información del PR'
+
+  # ==============================================================================
+  # SECCIÓN 1: SETUP — Instalar herramientas según tecnología
+  # ==============================================================================
+  - task: UseNode@1
+    displayName: '🔧 Instalar Node.js ${{ parameters.nodeVersion }}'
+    inputs:
+      version: '${{ parameters.nodeVersion }}'
+
+  # ==============================================================================
+  # SECCIÓN 2: RESTORE — Dependencias
+  # ==============================================================================
+  - ${{ if eq(parameters.packageManager, 'npm') }}:
+    - task: Cache@2
+      displayName: '⚡ Cache npm'
+      inputs:
+        key: 'npm | "$(Agent.OS)" | package-lock.json'
+        restoreKeys: |
+          npm | "$(Agent.OS)"
+        path: $(Pipeline.Workspace)/.npm
+
+    - script: npm ci
+      displayName: '📦 npm ci'
+      env:
+        npm_config_cache: $(Pipeline.Workspace)/.npm
+
+  - ${{ if eq(parameters.packageManager, 'yarn') }}:
+    - task: Cache@2
+      displayName: '⚡ Cache Yarn'
+      inputs:
+        key: 'yarn | "$(Agent.OS)" | yarn.lock'
+        restoreKeys: |
+          yarn | "$(Agent.OS)"
+        path: $(Pipeline.Workspace)/.yarn
+
+    - script: yarn install --frozen-lockfile
+      displayName: '📦 yarn install'
+
+  # ==============================================================================
+  # SECCIÓN 3: BUILD — Compilar
+  # ==============================================================================
+
+  - ${{ if ne(parameters.buildScript, '') }}:
+    - script: ${{ parameters.packageManager }} run ${{ parameters.buildScript }}
+      displayName: '🔨 Build — ${{ parameters.packageManager }} run ${{ parameters.buildScript }}'
+
+  # ==============================================================================
+  # SECCIÓN 4: TEST — Ejecutar tests unitarios
+  # ==============================================================================
+  - ${{ if eq(parameters.runTests, true) }}:
+    - script: ${{ parameters.packageManager }} run ${{ parameters.testScript }}
+      displayName: '🧪 Test — ${{ parameters.packageManager }} run ${{ parameters.testScript }}'
+
+    - task: PublishTestResults@2
+      displayName: '📊 Publicar resultados de pruebas'
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: 'JUnit'
+        testResultsFiles: '${{ parameters.testResultsPattern }}'
+        failTaskOnFailedTests: false
+        mergeTestResults: true
+
+  # ==============================================================================
+  # SECCIÓN 5: SECURITY — Snyk SCA (Análisis de Composición de Software)
+  # ==============================================================================
+  - ${{ if eq(parameters.enableSnykSCA, true) }}:
+    - task: SnykSecurityScan@1
+      displayName: '🛡️ SCA — Snyk Open Source'
+      inputs:
+        serviceConnectionEndpoint: '${{ parameters.snykServiceConnection }}'
+        testType: 'app'
+        failOnIssues: ${{ parameters.snykFailOnIssues }}
+
+  # ==============================================================================
+  # SECCIÓN 5.5: DEPENDENCY SCAN NATIVO
+  # ==============================================================================
+
+  - ${{ if and(eq(parameters.enableNativeDependencyScan, true), eq(parameters.packageManager, 'npm')) }}:
+    - script: |
+        npm audit --audit-level=${{ parameters.nativeDependencySeverityThreshold }}
+      displayName: '🔍 Dependency Scan — npm audit'
+      continueOnError: ${{ not(parameters.nativeDependencyFailOnIssues) }}
+
+  - ${{ if and(eq(parameters.enableNativeDependencyScan, true), eq(parameters.packageManager, 'yarn')) }}:
+    - script: |
+        yarn audit --severity ${{ parameters.nativeDependencySeverityThreshold }}
+      displayName: '🔍 Dependency Scan — yarn audit'
+      continueOnError: ${{ not(parameters.nativeDependencyFailOnIssues) }}
+
+  # ==============================================================================
+  # SECCIÓN 6: STEPS ADICIONALES (pre-publish hook)
+  # ==============================================================================
+  - ${{ each step in parameters.additionalValidationSteps }}:
+    - ${{ step }}
+
+  # ==============================================================================
+  # SECCIÓN 7: Resumen
+  # ==============================================================================
+  - powershell: |
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  BUILD VALIDATION SUMMARY"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Build Script:     ${{ parameters.buildScript }}"
+      Write-Host "  Package Manager:  ${{ parameters.packageManager }}"
+      Write-Host "  Tests:            ${{ parameters.runTests }}"
+      Write-Host "  Snyk SCA:         ${{ parameters.enableSnykSCA }}"
+      Write-Host "  Native Audit:     ${{ parameters.enableNativeDependencyScan }}"
+      Write-Host "  Timestamp:        $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+    displayName: '📋 Build Validation Summary'
+    condition: succeededOrFailed()
