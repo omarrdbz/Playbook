@@ -1,0 +1,89 @@
+parameters:
+  - name: vmImage
+    type: string
+    default: 'windows-latest'
+
+  - name: projectPath
+    type: string
+    default: ''
+
+  - name: buildConfiguration
+    type: string
+    default: 'Release'
+
+  - name: dotnetVersion
+    type: string
+    default: '10.x'
+
+  - name: nugetConfigPath
+    type: string
+    default: ''
+
+  - name: runTests
+    type: boolean
+    default: false
+
+  - name: testProjectPath
+    type: string
+    default: ''
+
+  - name: enableSnykSCA
+    type: boolean
+    default: false
+
+  - name: snykServiceConnection
+    type: string
+    default: 'sc-snyk'
+
+  - name: snykFailOnIssues
+    type: boolean
+    default: false
+
+  - name: enableNativeDependencyScan
+    type: boolean
+    default: false
+
+  - name: nativeDependencySeverityThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - moderate
+      - high
+      - critical
+
+  - name: nativeDependencyFailOnIssues
+    type: boolean
+    default: false
+
+  - name: additionalValidationSteps
+    type: stepList
+    default: []
+
+stages:
+  - stage: Build_Validation
+    displayName: 'Build - Validation'
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    jobs:
+      - job: Validate
+        displayName: 'Build - Validation'
+        steps:
+          - checkout: self
+            clean: true
+
+          - template: steps-buildvalidation-ci.yml
+            parameters:
+              projectPath: ${{ parameters.projectPath }}
+              buildConfiguration: ${{ parameters.buildConfiguration }}
+              dotnetVersion: ${{ parameters.dotnetVersion }}
+              nugetConfigPath: ${{ parameters.nugetConfigPath }}
+              runTests: ${{ parameters.runTests }}
+              testProjectPath: ${{ parameters.testProjectPath }}
+              enableSnykSCA: ${{ parameters.enableSnykSCA }}
+              snykServiceConnection: ${{ parameters.snykServiceConnection }}
+              snykFailOnIssues: ${{ parameters.snykFailOnIssues }}
+              enableNativeDependencyScan: ${{ parameters.enableNativeDependencyScan }}
+              nativeDependencySeverityThreshold: ${{ parameters.nativeDependencySeverityThreshold }}
+              nativeDependencyFailOnIssues: ${{ parameters.nativeDependencyFailOnIssues }}
+              additionalValidationSteps: ${{ parameters.additionalValidationSteps }}
