@@ -1,7 +1,6 @@
 parameters:
   - name: projectPath
     type: string
-    default: ''
 
   - name: buildConfiguration
     type: string
@@ -89,7 +88,7 @@ steps:
   # NU1903 = High
   # NU1904 = Critical
   # ==============================================================================
-  - ${{ if parameters.enableNativeDependencyScan }}:
+  - ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
     - powershell: |
         $auditEnabled = "${{ parameters.enableNativeDependencyScan }}"
         $failOnIssues = "${{ parameters.nativeDependencyFailOnIssues }}"
@@ -145,7 +144,7 @@ steps:
         projects: '${{ parameters.projectPath }}'
         feedsToUse: 'config'
         nugetConfigPath: '${{ parameters.nugetConfigPath }}'
-        ${{ if parameters.enableNativeDependencyScan }}:
+        ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
           restoreArguments: >
             -p:NuGetAudit=${{ parameters.enableNativeDependencyScan }}
             -p:NuGetAuditMode=all
@@ -158,7 +157,7 @@ steps:
       inputs:
         command: 'restore'
         projects: '${{ parameters.projectPath }}'
-        ${{ if parameters.enableNativeDependencyScan }}:
+        ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
           restoreArguments: >
             -p:NuGetAudit=${{ parameters.enableNativeDependencyScan }}
             -p:NuGetAuditMode=all
@@ -185,7 +184,7 @@ steps:
       displayName: '🧪 Test'
       inputs:
         command: 'test'
-        projects: ${{ coalesce(parameters.testProjectPath, '**/*Tests*.csproj') }}
+        projects: "${{ coalesce(parameters.testProjectPath, '**/*Tests*.csproj') }}"
         arguments: >
           --configuration ${{ parameters.buildConfiguration }}
 

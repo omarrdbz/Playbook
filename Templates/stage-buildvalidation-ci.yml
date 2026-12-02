@@ -5,7 +5,6 @@ parameters:
 
   - name: projectPath
     type: string
-    default: ''
 
   - name: buildConfiguration
     type: string
