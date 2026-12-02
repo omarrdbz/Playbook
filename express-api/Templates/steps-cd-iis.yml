@@ -108,9 +108,13 @@ steps:
                 if ([string]::IsNullOrWhiteSpace($value) -or $value.StartsWith('$(')) {
                     throw "La variable '$key' no está definida en el Variable Group."
                 }
+                # Comillas simples: dotenv toma el valor literal. Por eso no puede contener '.
+                if ($value.Contains("'")) {
+                    throw "La variable '$key' contiene una comilla simple, no se puede escribir en el .env."
+                }
             }
 
-            $lines = foreach ($key in $vars.Keys) { "$key=$($vars[$key])" }
+            $lines = foreach ($key in $vars.Keys) { "$key='$($vars[$key])'" }
             $lines | Set-Content -Path "$(Pipeline.Workspace)\${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)\.env"
     env:
         DB_USER: $(DB_USER)
