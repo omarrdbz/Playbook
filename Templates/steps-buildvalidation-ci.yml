@@ -1,0 +1,237 @@
+parameters:
+  - name: projectPath
+    type: string
+    default: ''
+
+  - name: buildConfiguration
+    type: string
+    default: 'Release'
+
+  - name: dotnetVersion
+    type: string
+    default: '10.x'
+
+  - name: nugetConfigPath
+    type: string
+    default: ''
+
+  - name: runTests
+    type: boolean
+    default: false
+
+  - name: testProjectPath
+    type: string
+    default: ''
+
+  - name: enableSnykSCA
+    type: boolean
+    default: false
+
+  - name: snykServiceConnection
+    type: string
+    default: 'sc-snyk'
+
+  - name: snykFailOnIssues
+    type: boolean
+    default: false
+
+  - name: enableNativeDependencyScan
+    type: boolean
+    default: false
+
+  - name: nativeDependencySeverityThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - moderate
+      - high
+      - critical
+
+  - name: nativeDependencyFailOnIssues
+    type: boolean
+    default: false
+
+  - name: additionalValidationSteps
+    type: stepList
+    default: []
+
+steps:
+  # ==============================================================================
+  # SECCIÓN 1: Información del PR
+  # ==============================================================================
+  - powershell: |
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  BUILD VALIDATION - PR"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Build Reason:   $(Build.Reason)"
+      Write-Host "  Source Branch:  $(System.PullRequest.SourceBranch)"
+      Write-Host "  Target Branch:  $(System.PullRequest.TargetBranch)"
+      Write-Host "  Pull Request:   $(System.PullRequest.PullRequestId)"
+      Write-Host "  Repository:     $(Build.Repository.Name)"
+      Write-Host "  Commit:         $(Build.SourceVersion)"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+    displayName: '📋 Información del PR'
+
+  # ==============================================================================
+  # SECCIÓN 2: SETUP
+  # ==============================================================================
+  - task: UseDotNet@2
+    displayName: '🔧 Instalar .NET SDK ${{ parameters.dotnetVersion }}'
+    inputs:
+      packageType: 'sdk'
+      version: '${{ parameters.dotnetVersion }}'
+
+  # ==============================================================================
+  # SECCIÓN 3: CONFIGURAR NUGET AUDIT  #
+  # NU1901 = Low
+  # NU1902 = Moderate
+  # NU1903 = High
+  # NU1904 = Critical
+  # ==============================================================================
+  - ${{ if parameters.enableNativeDependencyScan }}:
+    - powershell: |
+        $auditEnabled = "${{ parameters.enableNativeDependencyScan }}"
+        $failOnIssues = "${{ parameters.nativeDependencyFailOnIssues }}"
+        $threshold = "${{ parameters.nativeDependencySeverityThreshold }}"
+
+        $failArguments = ""
+
+        if ($auditEnabled -eq "True" -and $failOnIssues -eq "True") {
+          switch ($threshold.ToLowerInvariant()) {
+            "low" {
+              $failArguments = "-warnaserror:NU1901,NU1902,NU1903,NU1904"
+            }
+            "moderate" {
+              $failArguments = "-warnaserror:NU1902,NU1903,NU1904"
+            }
+            "high" {
+              $failArguments = "-warnaserror:NU1903,NU1904"
+            }
+            "critical" {
+              $failArguments = "-warnaserror:NU1904"
+            }
+            default {
+              Write-Host "##vso[task.logissue type=error]Threshold no soportado: $threshold"
+              exit 1
+            }
+          }
+        }
+
+        Write-Host "NuGet Audit habilitado: $auditEnabled"
+        Write-Host "Threshold: $threshold"
+        Write-Host "Fail on issues: $failOnIssues"
+
+        if ([string]::IsNullOrWhiteSpace($failArguments)) {
+          Write-Host "Las vulnerabilidades serán reportadas como warnings."
+        }
+        else {
+          Write-Host "Argumentos para detener el pipeline: $failArguments"
+        }
+
+        Write-Host "##vso[task.setvariable variable=NuGetAuditFailArguments]$failArguments"
+      displayName: '🛡️ Configurar política de NuGet Audit'
+
+  # ==============================================================================
+  # SECCIÓN 4: RESTORE
+  # ==============================================================================
+  - ${{ if ne(parameters.nugetConfigPath, '') }}:
+    - task: NuGetAuthenticate@1
+      displayName: '🔐 Autenticar feeds NuGet'
+    - task: DotNetCoreCLI@2
+      displayName: '📦 Restore NuGet Packages'
+      inputs:
+        command: 'restore'
+        projects: '${{ parameters.projectPath }}'
+        feedsToUse: 'config'
+        nugetConfigPath: '${{ parameters.nugetConfigPath }}'
+        ${{ if parameters.enableNativeDependencyScan }}:
+          restoreArguments: >
+            -p:NuGetAudit=${{ parameters.enableNativeDependencyScan }}
+            -p:NuGetAuditMode=all
+            -p:NuGetAuditLevel=${{ parameters.nativeDependencySeverityThreshold }}
+            $(NuGetAuditFailArguments)
+
+  - ${{ if eq(parameters.nugetConfigPath, '') }}:
+    - task: DotNetCoreCLI@2
+      displayName: '📦 Restore NuGet Packages'
+      inputs:
+        command: 'restore'
+        projects: '${{ parameters.projectPath }}'
+        ${{ if parameters.enableNativeDependencyScan }}:
+          restoreArguments: >
+            -p:NuGetAudit=${{ parameters.enableNativeDependencyScan }}
+            -p:NuGetAuditMode=all
+            -p:NuGetAuditLevel=${{ parameters.nativeDependencySeverityThreshold }}
+            $(NuGetAuditFailArguments)
+
+  # ==============================================================================
+  # SECCIÓN 5: BUILD
+  # ==============================================================================
+  - task: DotNetCoreCLI@2
+    displayName: '🔨 Build - ${{ parameters.buildConfiguration }}'
+    inputs:
+      command: 'build'
+      projects: '${{ parameters.projectPath }}'
+      arguments: >
+        --configuration ${{ parameters.buildConfiguration }}
+        --no-restore
+
+  # ==============================================================================
+  # SECCIÓN 6: Tests
+  # ==============================================================================
+  - ${{ if eq(parameters.runTests, true) }}:
+    - task: DotNetCoreCLI@2
+      displayName: '🧪 Test'
+      inputs:
+        command: 'test'
+        projects: ${{ coalesce(parameters.testProjectPath, '**/*Tests*.csproj') }}
+        arguments: >
+          --configuration ${{ parameters.buildConfiguration }}
+
+  # ==============================================================================
+  # SECCIÓN 7: Security - Snyk SCA
+  # ==============================================================================
+  - ${{ if eq(parameters.enableSnykSCA, true) }}:
+    - task: SnykSecurityScan@1
+      displayName: '🔐 SCA - Snyk Open Source'
+      inputs:
+        serviceConnectionEndpoint: '${{ parameters.snykServiceConnection }}'
+        testType: 'app'
+        failOnIssues: ${{ parameters.snykFailOnIssues }}
+
+  # ==============================================================================
+  # SECCIÓN 7.5: REPORTE DEPENDENCY SCAN NATIVO
+  # ==============================================================================
+  - ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
+    - task: DotNetCoreCLI@2
+      displayName: '🔍 Dependency Scan - NuGet Audit'
+      inputs:
+        command: 'custom'
+        custom: 'list'
+        arguments: 'package --vulnerable --include-transitive'
+        projects: '${{ parameters.projectPath }}'
+      continueOnError: false
+
+  # ==============================================================================
+  # SECCIÓN 8: Steps adicionales de validación
+  # ==============================================================================
+  - ${{ each step in parameters.additionalValidationSteps }}:
+    - ${{ step }}
+
+  # ==============================================================================
+  # SECCIÓN 9: Resumen
+  # ==============================================================================
+  - powershell: |
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  BUILD VALIDATION SUMMARY"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Configuration: ${{ parameters.buildConfiguration }}"
+      Write-Host "  Project:       ${{ parameters.projectPath }}"
+      Write-Host "  Tests:         ${{ parameters.runTests }}"
+      Write-Host "  Snyk SCA:      ${{ parameters.enableSnykSCA }}"
+      Write-Host "  NuGet Audit:   ${{ parameters.enableNativeDependencyScan }}"
+      Write-Host "  Timestamp:     $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+    displayName: '📋 Build Validation Summary'
+    condition: succeededOrFailed()
