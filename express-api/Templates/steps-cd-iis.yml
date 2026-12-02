@@ -99,7 +99,7 @@ steps:
             DB_PASSWORD=$(DB_PASSWORD)
             DB_SERVER=$(DB_SERVER)
             DB_DATABASE=$(DB_DATABASE)
-            "@ | Set-Content "$(Pipeline.Workspace)\.env"
+            "@ | Set-Content "$(Pipeline.Workspace)\${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)\.env"
 
   # ==============================================================================
   # PASO 3: Backup pre-deploy
