@@ -36,7 +36,7 @@ parameters:
 
   - name: snykFailOnIssues
     type: boolean
-    default: false
+    default: true
 
   # Severidad mínima que hace fallar a Snyk (las menores solo se reportan).
   - name: snykFailThreshold
@@ -63,7 +63,7 @@ parameters:
 
   - name: nativeDependencyFailOnIssues
     type: boolean
-    default: false
+    default: true
 
   - name: enableFortifyPackage
     type: boolean
