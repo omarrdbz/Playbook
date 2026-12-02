@@ -1,0 +1,357 @@
+parameters:
+  - name: environment
+    type: string
+    default: ''
+
+  - name: deployServer
+    type: string
+    default: ''
+
+  - name: backupPath
+    type: string
+    default: 'C:\deploy-backups\WebApp'
+
+  - name: backupFilter
+    type: string
+    default: 'backup-*.zip'
+
+  - name: msdeployPath
+    type: string
+    default: 'C:\Program Files\IIS\Microsoft Web Deploy V3\msdeploy.exe'
+
+  - name: webDeployConnectionMode
+    type: string
+    default: 'Basic'
+    values:
+      - NTLM
+      - Basic
+
+  - name: healthCheckEndpoint
+    type: string
+    default: '/'
+
+  - name: healthCheckRetries
+    type: number
+    default: 3
+
+  - name: healthCheckDelaySeconds
+    type: number
+    default: 10
+
+  - name: enableHealthCheck
+    type: boolean
+    default: true
+
+steps:
+  # ==============================================================================
+  # PASO 1: Localizar último backup disponible
+  # ==============================================================================
+  - powershell: |
+      $backupPath   = "${{ parameters.backupPath }}"
+      $backupFilter = "${{ parameters.backupFilter }}"
+
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  BUSCAR ÚLTIMO BACKUP"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Ruta backups: $backupPath"
+      Write-Host "  Filtro:       $backupFilter"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+
+      if (-not (Test-Path $backupPath)) {
+        throw "No existe el directorio de backups: $backupPath"
+      }
+
+      $latestBackup = Get-ChildItem -Path $backupPath -File -Filter $backupFilter |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+
+      if (-not $latestBackup) {
+        throw "No se encontraron backups con filtro '$backupFilter' en: $backupPath"
+      }
+
+      Write-Host "✅ Último backup encontrado:"
+      Write-Host "  Archivo:      $($latestBackup.Name)"
+      Write-Host "  Ruta:         $($latestBackup.FullName)"
+      Write-Host "  Fecha:        $($latestBackup.LastWriteTime)"
+      Write-Host "  Tamaño MB:    $([math]::Round($latestBackup.Length / 1MB, 2))"
+
+      Write-Host "##vso[task.setvariable variable=LatestBackupPath]$($latestBackup.FullName)"
+      Write-Host "##vso[task.setvariable variable=LatestBackupName]$($latestBackup.Name)"
+    displayName: '🔍 Buscar último backup'
+
+  # ==============================================================================
+  # PASO 2: Verificar sitio IIS remoto
+  # ==============================================================================
+  - powershell: |
+      $msdeployExe  = "${{ parameters.msdeployPath }}"
+      $site         = "$(iisSite)"
+      $app          = "$(iisApp)"
+      $deployServer = "${{ parameters.deployServer }}"
+      $mode         = "${{ parameters.webDeployConnectionMode }}"
+
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        $deployServer = "$(DeployServer)"
+      }
+
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        throw "DeployServer es requerido para verificar el sitio remoto."
+      }
+
+      if ([string]::IsNullOrWhiteSpace($site)) {
+        throw "La variable iisSite es requerida."
+      }
+
+      if ([string]::IsNullOrWhiteSpace($app)) {
+        throw "La variable iisApp es requerida."
+      }
+
+      if (-not (Test-Path $msdeployExe)) {
+        throw "msdeploy.exe no encontrado en: $msdeployExe"
+      }
+
+      $computerName = "https://$deployServer`:8172/MSDeploy.axd?site=$site"
+
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  VERIFICAR SITIO IIS"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Sitio:       $site"
+      Write-Host "  App:         $app"
+      Write-Host "  Servidor:    $deployServer"
+      Write-Host "  URL:         $computerName"
+      Write-Host "  Modo Auth:   $mode"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+
+      if ($mode -eq "Basic") {
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
+          throw "webDeployConnectionMode=Basic requiere username y password."
+        }
+
+        Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
+        Write-Host "Password WebDeploy recibido: sí"
+        Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
+
+        $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
+      }
+      else {
+        Write-Host "Autenticación: NTLM"
+
+        $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
+      }
+
+      $msdeployArgs = @(
+        "-verb:dump"
+        $source
+        "-allowUntrusted"
+      )
+
+      Write-Host "Ejecutando msdeploy para verificar destino..."
+
+      & $msdeployExe @msdeployArgs
+
+      if ($LASTEXITCODE -eq 0) {
+        Write-Host "✅ Sitio/App '$app' encontrado en IIS remoto."
+      }
+      else {
+        throw "Sitio/App '$app' no existe o no es accesible en IIS remoto. Código: $LASTEXITCODE"
+      }
+    displayName: '🔍 Verificar sitio IIS'
+    env:
+      ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
+        WEBDEPLOY_USER: $(username)
+        WEBDEPLOY_PASSWORD: $(password)
+
+  # ==============================================================================
+  # PASO 3: Restaurar último backup vía Web Deploy
+  # ==============================================================================
+  - powershell: |
+      $msdeployExe  = "${{ parameters.msdeployPath }}"
+      $site         = "$(iisSite)"
+      $app          = "$(iisApp)"
+      $deployServer = "${{ parameters.deployServer }}"
+      $mode         = "${{ parameters.webDeployConnectionMode }}"
+      $backupFile   = "$(LatestBackupPath)"
+
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        $deployServer = "$(DeployServer)"
+      }
+
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        throw "DeployServer es requerido para restaurar backup remoto."
+      }
+
+      if ([string]::IsNullOrWhiteSpace($backupFile)) {
+        throw "LatestBackupPath está vacío. No hay backup para restaurar."
+      }
+
+      if (-not (Test-Path $backupFile)) {
+        throw "El backup no existe en disco: $backupFile"
+      }
+
+      if (-not (Test-Path $msdeployExe)) {
+        throw "msdeploy.exe no encontrado en: $msdeployExe"
+      }
+
+      $computerName = "https://$deployServer`:8172/MSDeploy.axd?site=$site"
+
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  RESTAURAR ÚLTIMO BACKUP"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Entorno:     ${{ parameters.environment }}"
+      Write-Host "  Sitio:       $site"
+      Write-Host "  App destino: $app"
+      Write-Host "  Servidor:    $deployServer"
+      Write-Host "  Backup:      $backupFile"
+      Write-Host "  Modo Auth:   $mode"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+
+      if ($mode -eq "Basic") {
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
+          throw "webDeployConnectionMode=Basic requiere username y password."
+        }
+
+        Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
+        Write-Host "Password WebDeploy recibido: sí"
+        Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
+
+        $destination = "-dest:iisApp=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
+      }
+      else {
+        Write-Host "Autenticación: NTLM"
+
+        $destination = "-dest:iisApp=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
+      }
+
+      $restoreArgs = @(
+        "-verb:sync"
+        "-source:package=`"$backupFile`""
+        $destination
+        "-enableRule:AppOffline"
+        "-enableRule:DoNotDeleteRule"
+        "-allowUntrusted"
+        "-retryAttempts:2"
+        "-retryInterval:3000"
+      )
+
+      Write-Host "Ejecutando msdeploy para restaurar backup..."
+
+      & $msdeployExe @restoreArgs
+
+      if ($LASTEXITCODE -ne 0) {
+        throw "Restauración del backup falló con código de salida: $LASTEXITCODE"
+      }
+
+      Write-Host ""
+      Write-Host "✅ Backup restaurado exitosamente."
+    displayName: '🔄 Restaurar último backup'
+    env:
+      ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
+        WEBDEPLOY_USER: $(username)
+        WEBDEPLOY_PASSWORD: $(password)
+
+  # ==============================================================================
+  # PASO 4: Health Check posterior a restauración
+  # ==============================================================================
+  - powershell: |
+      $enableHealthCheck = [System.Convert]::ToBoolean("${{ parameters.enableHealthCheck }}")
+
+      if (-not $enableHealthCheck) {
+        Write-Host "Health Check deshabilitado por parámetro."
+        exit 0
+      }
+
+      $siteUrl    = "$(SiteUrl)"
+      $endpoint   = "${{ parameters.healthCheckEndpoint }}"
+      $fullUrl    = "${siteUrl}${endpoint}"
+      $maxRetries = ${{ parameters.healthCheckRetries }}
+      $retryDelay = ${{ parameters.healthCheckDelaySeconds }}
+
+      if ([string]::IsNullOrWhiteSpace($siteUrl)) {
+        throw "La variable SiteUrl es requerida para Health Check."
+      }
+
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  HEALTH CHECK POST-ROLLBACK"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  URL:      $fullUrl"
+      Write-Host "  Intentos: $maxRetries"
+      Write-Host "  Delay:    $retryDelay segundos"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+
+      Start-Sleep -Seconds 5
+
+      $success = $false
+      $lastHealthError = ""
+
+      for ($i = 1; $i -le $maxRetries; $i++) {
+        try {
+          Write-Host ""
+          Write-Host "Intento $i de $maxRetries..."
+
+          $response = Invoke-WebRequest `
+            -Uri $fullUrl `
+            -UseBasicParsing `
+            -UseDefaultCredentials `
+            -TimeoutSec 30 `
+            -ErrorAction Stop
+
+          $statusCode = [int]$response.StatusCode
+
+          if ($statusCode -lt 500) {
+            Write-Host "✅ Health check exitoso. HTTP $statusCode"
+            $success = $true
+            break
+          }
+          else {
+            $lastHealthError = "HTTP $statusCode"
+            Write-Host "⚠️ Respuesta con error de servidor: HTTP $statusCode"
+          }
+        }
+        catch {
+          if ($_.Exception.Response -ne $null) {
+            $statusCode = [int]$_.Exception.Response.StatusCode
+            $lastHealthError = "HTTP $statusCode"
+
+            if ($statusCode -lt 500) {
+              Write-Host "✅ Health check exitoso. HTTP $statusCode"
+              $success = $true
+              break
+            }
+            else {
+              Write-Host "⚠️ Respuesta con error de servidor: HTTP $statusCode"
+            }
+          }
+          else {
+            $lastHealthError = $_.Exception.Message
+            Write-Host "❌ Error en health check: $lastHealthError"
+          }
+        }
+
+        if (-not $success -and $i -lt $maxRetries) {
+          Write-Host "Esperando $retryDelay segundos..."
+          Start-Sleep -Seconds $retryDelay
+        }
+      }
+
+      if (-not $success) {
+        throw "Health Check falló después de $maxRetries intentos. Último error: $lastHealthError"
+      }
+    displayName: '🩺 Health Check post-restauración'
+
+  # ==============================================================================
+  # PASO 5: Resumen
+  # ==============================================================================
+  - powershell: |
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  RESTORE BACKUP SUMMARY"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Environment:    ${{ parameters.environment }}"
+      Write-Host "  Website/App:    $(iisApp)"
+      Write-Host "  IIS Site:       $(iisSite)"
+      Write-Host "  Site URL:       $(SiteUrl)"
+      Write-Host "  Backup:         $(LatestBackupName)"
+      Write-Host "  Backup Path:    $(LatestBackupPath)"
+      Write-Host "  Restored By:    $(Build.RequestedFor)"
+      Write-Host "  Timestamp:      $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+    displayName: '📋 Restore Summary'
+    condition: succeededOrFailed()
