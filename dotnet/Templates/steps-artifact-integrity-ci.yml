@@ -1,0 +1,87 @@
+# ==============================================================================
+# INTEGRIDAD DEL ARTEFACTO — CI
+# ==============================================================================
+# Calcula el SHA256 de cada archivo del artefacto (artifact-files.sha256) y un
+# hash global, que es el SHA256 de ese manifiesto. Genera build-metadata.json y
+# publica ambos como un artefacto aparte, para que no se desplieguen en IIS.
+# El CD los valida con steps-artifact-integrity-cd.yml antes de desplegar.
+#
+# Debe ir después de cualquier paso que modifique el artefacto y justo antes de
+# publicarlo.
+# ==============================================================================
+
+parameters:
+  - name: artifactName
+    type: string
+
+  - name: artifactPath
+    type: string
+
+  - name: technology
+    type: string
+
+steps:
+  - powershell: |
+      # Hash SHA256 por archivo, con ruta relativa normalizada (/) y orden ordinal,
+      # para que el resultado sea el mismo en un agente Windows o Linux.
+      function Get-ArtifactManifest([string]$root) {
+          $root = (Resolve-Path -LiteralPath $root).Path
+          $map  = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+          Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object {
+              $relative = $_.FullName.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
+              $map[$relative] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+          }
+          $paths = [string[]]@($map.Keys)
+          [Array]::Sort($paths, [StringComparer]::Ordinal)
+          $text = -join ($paths | ForEach-Object { "$($map[$_])  $_`n" })
+          return @{ Map = $map; Text = $text; FileCount = $paths.Count }
+      }
+
+      function Get-TextSha256([string]$text) {
+          $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($text)
+          $sha   = [System.Security.Cryptography.SHA256]::Create()
+          try { return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '') }
+          finally { $sha.Dispose() }
+      }
+
+      $artifactPath = '${{ parameters.artifactPath }}'
+      $metadataDir  = Join-Path '$(Build.ArtifactStagingDirectory)' 'metadata'
+      New-Item -ItemType Directory -Path $metadataDir -Force | Out-Null
+
+      $manifest = Get-ArtifactManifest $artifactPath
+      if ($manifest.FileCount -eq 0) {
+          throw "El artefacto está vacío: $artifactPath"
+      }
+
+      $manifestPath = Join-Path $metadataDir 'artifact-files.sha256'
+      [System.IO.File]::WriteAllText($manifestPath, $manifest.Text, [System.Text.UTF8Encoding]::new($false))
+      $artifactHash = Get-TextSha256 $manifest.Text
+
+      $metadata = [ordered]@{
+          artifactName   = '${{ parameters.artifactName }}'
+          technology     = '${{ parameters.technology }}'
+          buildId        = "$(Build.BuildId)"
+          buildNumber    = "$(Build.BuildNumber)"
+          sourceBranch   = "$(Build.SourceBranch)"
+          sourceVersion  = "$(Build.SourceVersion)"
+          requestedFor   = "$(Build.RequestedFor)"
+          hashAlgorithm  = 'SHA256'
+          fileCount      = $manifest.FileCount
+          manifestFile   = 'artifact-files.sha256'
+          sha256         = $artifactHash
+          generatedAtUtc = [DateTime]::UtcNow.ToString('o')
+      }
+
+      $metadataPath = Join-Path $metadataDir 'build-metadata.json'
+
+      $metadata |
+          ConvertTo-Json -Depth 5 |
+          Set-Content -Path $metadataPath -Encoding UTF8
+
+      Write-Host "Metadata generado:"
+      Get-Content -LiteralPath $metadataPath
+    displayName: '🔏 Generar metadata y hash del artefacto'
+
+  - publish: '$(Build.ArtifactStagingDirectory)/metadata'
+    artifact: '${{ parameters.artifactName }}-metadata-$(Build.BuildNumber)-$(Build.SourceBranchName)'
+    displayName: '📦 Publicar metadata del artefacto'

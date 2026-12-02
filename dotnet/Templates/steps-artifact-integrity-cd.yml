@@ -1,0 +1,98 @@
+# ==============================================================================
+# INTEGRIDAD DEL ARTEFACTO — CD
+# ==============================================================================
+# Descarga la metadata publicada por el CI, recalcula el hash del artefacto ya
+# descargado y falla si no coincide. Debe ir justo después de descargar el
+# artefacto y antes de cualquier paso que lo modifique (ej. generar el .env).
+# ==============================================================================
+
+parameters:
+  - name: artifactName
+    type: string
+
+steps:
+  - download: current
+    artifact: '${{ parameters.artifactName }}-metadata-$(Build.BuildNumber)-$(Build.SourceBranchName)'
+    displayName: '📥 Descargar metadata del artefacto'
+
+  - powershell: |
+      # Hash SHA256 por archivo, con ruta relativa normalizada (/) y orden ordinal,
+      # para que el resultado sea el mismo en un agente Windows o Linux.
+      function Get-ArtifactManifest([string]$root) {
+          $root = (Resolve-Path -LiteralPath $root).Path
+          $map  = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+          Get-ChildItem -LiteralPath $root -Recurse -File -Force | ForEach-Object {
+              $relative = $_.FullName.Substring($root.Length).TrimStart('\', '/').Replace('\', '/')
+              $map[$relative] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+          }
+          $paths = [string[]]@($map.Keys)
+          [Array]::Sort($paths, [StringComparer]::Ordinal)
+          $text = -join ($paths | ForEach-Object { "$($map[$_])  $_`n" })
+          return @{ Map = $map; Text = $text; FileCount = $paths.Count }
+      }
+
+      function Get-TextSha256([string]$text) {
+          $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes($text)
+          $sha   = [System.Security.Cryptography.SHA256]::Create()
+          try { return ([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '') }
+          finally { $sha.Dispose() }
+      }
+
+      $artifactPath = "$(Pipeline.Workspace)/${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)"
+      $metadataDir  = "$(Pipeline.Workspace)/${{ parameters.artifactName }}-metadata-$(Build.BuildNumber)-$(Build.SourceBranchName)"
+      $metadataPath = Join-Path $metadataDir 'build-metadata.json'
+
+      if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) {
+          throw "No se encontró build-metadata.json en: $metadataDir"
+      }
+      $metadata     = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json
+      $manifestPath = Join-Path $metadataDir $metadata.manifestFile
+
+      if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+          throw "No se encontró el manifiesto de hashes: $manifestPath"
+      }
+      if ($metadata.sourceVersion -ne "$(Build.SourceVersion)") {
+          throw "La metadata es del commit $($metadata.sourceVersion), pero este run es del $(Build.SourceVersion)."
+      }
+
+      # 1. El manifiesto descargado debe ser el que generó el CI
+      $manifestHash = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash
+      if ($manifestHash -ne $metadata.sha256) {
+          throw "El manifiesto de hashes no coincide con el hash registrado en la metadata."
+      }
+
+      # 2. El artefacto descargado debe producir el mismo manifiesto
+      $actual     = Get-ArtifactManifest $artifactPath
+      $actualHash = Get-TextSha256 $actual.Text
+
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  INTEGRIDAD DEL ARTEFACTO"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Artefacto:  $artifactPath"
+      Write-Host "  Build CI:   $($metadata.buildNumber) ($($metadata.sourceVersion))"
+      Write-Host "  Archivos:   $($actual.FileCount) (esperados: $($metadata.fileCount))"
+      Write-Host "  Esperado:   $($metadata.sha256)"
+      Write-Host "  Calculado:  $actualHash"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+
+      if ($actualHash -ne $metadata.sha256) {
+          # Detalle de las diferencias (máximo 50 por tipo)
+          $expected = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+          foreach ($line in [System.IO.File]::ReadAllLines($manifestPath)) {
+              if ($line.Length -gt 66) { $expected[$line.Substring(66)] = $line.Substring(0, 64) }
+          }
+
+          $missing = @($expected.Keys | Where-Object { -not $actual.Map.ContainsKey($_) })
+          $extra   = @($actual.Map.Keys | Where-Object { -not $expected.ContainsKey($_) })
+          $changed = @($expected.Keys | Where-Object { $actual.Map.ContainsKey($_) -and $actual.Map[$_] -ne $expected[$_] })
+
+          $missing | Select-Object -First 50 | ForEach-Object { Write-Host "  ❌ Falta:      $_" }
+          $extra   | Select-Object -First 50 | ForEach-Object { Write-Host "  ❌ Sobra:      $_" }
+          $changed | Select-Object -First 50 | ForEach-Object { Write-Host "  ❌ Modificado: $_" }
+
+          Write-Host "##vso[task.logissue type=error]El artefacto no coincide con el hash generado en CI (faltan $($missing.Count), sobran $($extra.Count), modificados $($changed.Count))."
+          exit 1
+      }
+
+      Write-Host "✅ Integridad verificada: el artefacto es el mismo que generó el CI."
+    displayName: '🔐 Validar integridad del artefacto'

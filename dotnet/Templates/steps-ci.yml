@@ -348,6 +348,15 @@ steps:
     - ${{ step }}
 
   # ==============================================================================
+  # SECCIÓN 9.5: METADATA E INTEGRIDAD DEL ARTEFACTO
+  # ==============================================================================
+  - template: steps-artifact-integrity-ci.yml
+    parameters:
+      artifactName: ${{ parameters.artifactName }}
+      artifactPath: '$(Build.ArtifactStagingDirectory)/app'
+      technology: 'dotnet'
+
+  # ==============================================================================
   # SECCIÓN 10: PUBLISH ARTEFACTO
   # ==============================================================================
   - publish: '$(Build.ArtifactStagingDirectory)/app'
