@@ -38,6 +38,16 @@ parameters:
     type: boolean
     default: false
 
+  # Severidad mínima que hace fallar a Snyk (las menores solo se reportan).
+  - name: snykFailThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - medium
+      - high
+      - critical
+
   - name: enableNativeDependencyScan
     type: boolean
     default: false
@@ -202,6 +212,9 @@ steps:
         serviceConnectionEndpoint: '${{ parameters.snykServiceConnection }}'
         testType: 'app'
         failOnIssues: ${{ parameters.snykFailOnIssues }}
+        severityThreshold: 'low'                                  # reportar todas las severidades
+        failOnThreshold: '${{ parameters.snykFailThreshold }}'    # fallar solo desde este nivel
+        additionalArguments: '--all-projects'                     # encontrar los .csproj en subcarpetas
 
   # ==============================================================================
   # SECCIÓN 6.5: REPORTE DEPENDENCY SCAN NATIVO

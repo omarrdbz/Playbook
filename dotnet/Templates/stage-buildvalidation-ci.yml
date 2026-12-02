@@ -38,6 +38,16 @@ parameters:
     type: boolean
     default: false
 
+  # Severidad mínima que hace fallar a Snyk (las menores solo se reportan).
+  - name: snykFailThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - medium
+      - high
+      - critical
+
   - name: enableNativeDependencyScan
     type: boolean
     default: false
@@ -82,6 +92,7 @@ stages:
               enableSnykSCA: ${{ parameters.enableSnykSCA }}
               snykServiceConnection: ${{ parameters.snykServiceConnection }}
               snykFailOnIssues: ${{ parameters.snykFailOnIssues }}
+              snykFailThreshold: ${{ parameters.snykFailThreshold }}
               enableNativeDependencyScan: ${{ parameters.enableNativeDependencyScan }}
               nativeDependencySeverityThreshold: ${{ parameters.nativeDependencySeverityThreshold }}
               nativeDependencyFailOnIssues: ${{ parameters.nativeDependencyFailOnIssues }}
