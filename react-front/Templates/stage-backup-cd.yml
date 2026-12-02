@@ -1,0 +1,84 @@
+parameters:
+  - name: environment
+    type: string
+    default: ''
+
+  - name: pool
+    type: string
+
+  - name: variableGroupCD
+    type: string
+
+  - name: variableGroupSecrets
+    type: string
+
+  - name: deployServer
+    type: string
+    default: ''
+
+  - name: backupPath
+    type: string
+    default: 'C:\deploy-backups\WebApp'
+
+  - name: backupFilter
+    type: string
+    default: 'backup-*.zip'
+
+  - name: msdeployPath
+    type: string
+    default: 'C:\Program Files\IIS\Microsoft Web Deploy V3\msdeploy.exe'
+
+  - name: webDeployConnectionMode
+    type: string
+    default: 'Basic'
+    values:
+      - NTLM
+      - Basic
+
+  - name: healthCheckEndpoint
+    type: string
+    default: '/'
+
+  - name: healthCheckRetries
+    type: number
+    default: 3
+
+  - name: healthCheckDelaySeconds
+    type: number
+    default: 10
+
+  - name: enableHealthCheck
+    type: boolean
+    default: true
+
+
+stages:
+  - stage: Rollback_${{ parameters.environment }}
+    displayName: 'CD - Rollback ${{ parameters.environment }} from last backup'
+    variables:
+      - group: ${{ parameters.variableGroupCD }}
+      - group: ${{ parameters.variableGroupSecrets }}
+    pool:
+      name: ${{ parameters.pool }}
+    jobs:
+      - deployment: Deploy
+        displayName: 'Rollback ${{ parameters.environment }} from last backup'
+        workspace:
+          clean: all
+        environment: ${{ parameters.environment }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: steps-backup-cd.yml
+                  parameters:
+                    environment: ${{ parameters.environment }}
+                    deployServer: ${{ parameters.deployServer }}
+                    backupPath: ${{ parameters.backupPath }}
+                    backupFilter: ${{ parameters.backupFilter }}
+                    msdeployPath: ${{ parameters.msdeployPath }}
+                    webDeployConnectionMode: ${{ parameters.webDeployConnectionMode }}
+                    healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
+                    healthCheckRetries: ${{ parameters.healthCheckRetries }}
+                    healthCheckDelaySeconds: ${{ parameters.healthCheckDelaySeconds }}
+                    enableHealthCheck: ${{ parameters.enableHealthCheck }}
