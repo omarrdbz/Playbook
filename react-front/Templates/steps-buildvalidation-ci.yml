@@ -161,10 +161,47 @@ steps:
   # ==============================================================================
 
   - ${{ if and(eq(parameters.enableNativeDependencyScan, true), eq(parameters.packageManager, 'npm')) }}:
-    - script: |
-        npm audit --audit-level=${{ parameters.nativeDependencySeverityThreshold }}
+    - powershell: |
+        # Criterio: severidad >= threshold falla (si failOnIssues), el resto solo advierte.
+        $threshold    = "${{ parameters.nativeDependencySeverityThreshold }}"
+        $failOnIssues = [System.Convert]::ToBoolean("${{ parameters.nativeDependencyFailOnIssues }}")
+        $levels       = @('low', 'moderate', 'high', 'critical')
+
+        # Reporte legible en el log
+        npm audit
+
+        # Conteo por severidad (metadata.vulnerabilities)
+        $raw = npm audit --json | Out-String
+        try { $report = $raw | ConvertFrom-Json } catch { throw "No se pudo leer la salida JSON de npm audit." }
+        if ($report.error) { throw "npm audit no se pudo ejecutar: $($report.error.summary)" }
+        $counts = $report.metadata.vulnerabilities
+        if (-not $counts) { throw "npm audit no devolvió el conteo de vulnerabilidades." }
+
+        $blocking = 0
+        $total    = 0
+        $minIndex = [array]::IndexOf($levels, $threshold)
+        for ($i = 0; $i -lt $levels.Count; $i++) {
+          $level = $levels[$i]
+          $n = [int]$counts.$level
+          if ($n -eq 0) { continue }
+          $total += $n
+          if ($i -ge $minIndex) {
+            $blocking += $n
+            $type = if ($failOnIssues) { 'error' } else { 'warning' }
+          } else {
+            $type = 'warning'
+          }
+          Write-Host "##vso[task.logissue type=$type]npm audit: $n vulnerabilidad(es) $level."
+        }
+
+        if ($blocking -gt 0 -and $failOnIssues) {
+          throw "npm audit encontró $blocking vulnerabilidad(es) de severidad $threshold o mayor."
+        }
+        if ($total -gt 0) {
+          Write-Host "##vso[task.complete result=SucceededWithIssues;]Se encontraron vulnerabilidades, revisar las advertencias."
+        }
+        exit 0
       displayName: '🔍 Dependency Scan — npm audit'
-      continueOnError: ${{ not(parameters.nativeDependencyFailOnIssues) }}
 
   - ${{ if and(eq(parameters.enableNativeDependencyScan, true), eq(parameters.packageManager, 'yarn')) }}:
     - script: |
