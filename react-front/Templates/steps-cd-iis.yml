@@ -324,6 +324,9 @@ steps:
         "-verb:sync"
         "-source:contentPath=`"$artifactPath`""
         $destination
+        # Excluir del deploy (y de la limpieza) una carpeta que solo existe en el servidor.
+        # Descomentar y ajustar la expresión regular si se necesita (ej. uploads o logs de iisnode):
+        # "-skip:objectName=dirPath,absolutePath=.*\\uploads$"
         "-enableRule:AppOffline"
         "-allowUntrusted"
         "-retryAttempts:2"
