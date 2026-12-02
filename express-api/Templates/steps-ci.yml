@@ -190,6 +190,18 @@ steps:
   # ==============================================================================
   # SECCIÓN 8: PUBLISH — Generar y publicar artefacto inmutable de la app
   # ==============================================================================
+  # Dependencias de producción: se reinstalan sin devDependencies para que el
+  # artefacto incluya node_modules y no dependa de instalar nada en el servidor.
+  - ${{ if eq(parameters.packageManager, 'npm') }}:
+    - script: npm ci --omit=dev
+      displayName: '📦 npm ci — solo producción'
+      env:
+        npm_config_cache: $(Pipeline.Workspace)/.npm
+
+  - ${{ if eq(parameters.packageManager, 'yarn') }}:
+    - script: yarn install --frozen-lockfile --production
+      displayName: '📦 yarn install — solo producción'
+
   - task: CopyFiles@2
     displayName: '📋 Copiar aplicación'
     inputs:
@@ -201,6 +213,7 @@ steps:
         package.json
         package-lock.json
         web.config
+        node_modules/**
       TargetFolder: '$(Build.ArtifactStagingDirectory)/app'
 
   - publish: $(Build.ArtifactStagingDirectory)/app
