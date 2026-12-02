@@ -1,0 +1,28 @@
+name: '$(Date:yyyyMMdd).$(Rev:r)'
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    exclude:
+      - '**/*.md'
+      - '**/*.yml'
+      - '**/.gitignore'
+
+pr: none
+
+stages:
+  - template: ../Templates/stage-ci.yml
+    parameters:
+      artifactName: 'MiAppFront'
+      enableNativeDependencyScan: true
+
+  - template: ../Templates/stage-cd.yml
+    parameters:
+      environment: 'PROD_MiAppFront'
+      pool: 'Pool-Dummy-PRD'
+      variableGroupCD: 'vg-miapp-front-cd-prod'
+      variableGroupSecrets: 'vg-miapp-webdeploy-secrets-prod'
+      artifactName: 'MiAppFront'
+      backupPath: 'C:\deploy-backups\MiAppFront\PROD'
