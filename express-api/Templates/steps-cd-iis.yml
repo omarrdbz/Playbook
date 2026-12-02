@@ -87,6 +87,13 @@ steps:
     displayName: '📥 Descargar Artefacto'
 
   # ==============================================================================
+  # PASO 1.5: Validar integridad del artefacto (hash generado en CI)
+  # ==============================================================================
+  - template: steps-artifact-integrity-cd.yml
+    parameters:
+      artifactName: ${{ parameters.artifactName }}
+
+  # ==============================================================================
   # PASO 2: Creación de .ENV
   # ==============================================================================
   - task: PowerShell@2
