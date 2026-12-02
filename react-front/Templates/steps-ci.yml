@@ -286,6 +286,13 @@ steps:
       Contents: '**'
       TargetFolder: '$(Build.ArtifactStagingDirectory)/app'
 
+  # Metadata y hash del artefacto (el CD los valida antes de desplegar)
+  - template: steps-artifact-integrity-ci.yml
+    parameters:
+      artifactName: ${{ parameters.artifactName }}
+      artifactPath: '$(Build.ArtifactStagingDirectory)/app'
+      technology: 'react'
+
   - publish: $(Build.ArtifactStagingDirectory)/app
     artifact: '${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
     displayName: '📦 Publicar Artefacto de Aplicación'
