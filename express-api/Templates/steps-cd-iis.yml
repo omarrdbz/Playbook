@@ -340,7 +340,6 @@ steps:
         "-source:contentPath=`"$artifactPath`""
         $destination
         "-enableRule:AppOffline"
-        "-enableRule:DoNotDeleteRule"
         "-allowUntrusted"
         "-retryAttempts:2"
         "-retryInterval:3000"
@@ -493,7 +492,6 @@ steps:
             "-source:package=`"$lastBackup`""
             $destination
             "-enableRule:AppOffline"
-            "-enableRule:DoNotDeleteRule"
             "-allowUntrusted"
             "-retryAttempts:2"
             "-retryInterval:3000"

@@ -228,7 +228,6 @@ steps:
         "-source:package=`"$backupFile`""
         $destination
         "-enableRule:AppOffline"
-        "-enableRule:DoNotDeleteRule"
         "-allowUntrusted"
         "-retryAttempts:2"
         "-retryInterval:3000"
