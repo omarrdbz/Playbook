@@ -207,14 +207,60 @@ steps:
   # SECCIÓN 6.5: REPORTE DEPENDENCY SCAN NATIVO
   # ==============================================================================
   - ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
-    - task: DotNetCoreCLI@2
+    - powershell: |
+        # Criterio: severidad >= threshold falla (si failOnIssues), el resto solo advierte.
+        # "dotnet list package" siempre termina en 0, por eso se evalúa la salida JSON.
+        $threshold    = "${{ parameters.nativeDependencySeverityThreshold }}"
+        $failOnIssues = [System.Convert]::ToBoolean("${{ parameters.nativeDependencyFailOnIssues }}")
+        $levels       = @('low', 'moderate', 'high', 'critical')
+        $counts       = @{ low = 0; moderate = 0; high = 0; critical = 0 }
+
+        # --source nuget.org: los datos de vulnerabilidades salen de ahí aunque los
+        # paquetes vengan de un feed privado (Azure Artifacts no los publica).
+        $raw = dotnet list "${{ parameters.projectPath }}" package --vulnerable --include-transitive --source https://api.nuget.org/v3/index.json --format json | Out-String
+        if ($LASTEXITCODE -ne 0) { throw "dotnet list package terminó con código $LASTEXITCODE." }
+        try { $report = $raw | ConvertFrom-Json } catch { throw "No se pudo leer la salida JSON de dotnet list package." }
+
+        foreach ($project in $report.projects) {
+          foreach ($framework in $project.frameworks) {
+            foreach ($package in @($framework.topLevelPackages) + @($framework.transitivePackages)) {
+              foreach ($vulnerability in $package.vulnerabilities) {
+                $severity = "$($vulnerability.severity)".ToLowerInvariant()
+                if ($counts.ContainsKey($severity)) { $counts[$severity]++ }
+                Write-Host "  $($package.id) $($package.resolvedVersion) [$($vulnerability.severity)] $($vulnerability.advisoryurl)"
+              }
+            }
+          }
+        }
+
+        $blocking = 0
+        $total    = 0
+        $minIndex = [array]::IndexOf($levels, $threshold)
+        for ($i = 0; $i -lt $levels.Count; $i++) {
+          $level = $levels[$i]
+          $n = $counts[$level]
+          if ($n -eq 0) { continue }
+          $total += $n
+          if ($i -ge $minIndex) {
+            $blocking += $n
+            $type = if ($failOnIssues) { 'error' } else { 'warning' }
+          } else {
+            $type = 'warning'
+          }
+          Write-Host "##vso[task.logissue type=$type]NuGet: $n vulnerabilidad(es) $level."
+        }
+
+        if ($blocking -gt 0 -and $failOnIssues) {
+          throw "NuGet encontró $blocking vulnerabilidad(es) de severidad $threshold o mayor."
+        }
+        if ($total -gt 0) {
+          Write-Host "##vso[task.complete result=SucceededWithIssues;]Se encontraron vulnerabilidades, revisar las advertencias."
+        }
+        else {
+          Write-Host "✅ Sin vulnerabilidades conocidas."
+        }
+        exit 0
       displayName: '🔍 Dependency Scan - NuGet Audit'
-      inputs:
-        command: 'custom'
-        custom: 'list'
-        arguments: 'package --vulnerable --include-transitive'
-        projects: '${{ parameters.projectPath }}'
-      continueOnError: false
 
   # ==============================================================================
   # SECCIÓN 7: PUBLISH
