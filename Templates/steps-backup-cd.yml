@@ -93,15 +93,15 @@ steps:
         $deployServer = "$(DeployServer)"
       }
 
-      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+      if ([string]::IsNullOrWhiteSpace($deployServer) -or $deployServer.StartsWith('$(')) {
         throw "DeployServer es requerido para verificar el sitio remoto."
       }
 
-      if ([string]::IsNullOrWhiteSpace($site)) {
+      if ([string]::IsNullOrWhiteSpace($site) -or $site.StartsWith('$(')) {
         throw "La variable iisSite es requerida."
       }
 
-      if ([string]::IsNullOrWhiteSpace($app)) {
+      if ([string]::IsNullOrWhiteSpace($app) -or $app.StartsWith('$(')) {
         throw "La variable iisApp es requerida."
       }
 
@@ -122,7 +122,7 @@ steps:
       Write-Host "═══════════════════════════════════════════════════════════════════════════"
 
       if ($mode -eq "Basic") {
-        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD) -or $env:WEBDEPLOY_USER.StartsWith('$(') -or $env:WEBDEPLOY_PASSWORD.StartsWith('$(')) {
           throw "webDeployConnectionMode=Basic requiere username y password."
         }
 
@@ -175,8 +175,14 @@ steps:
         $deployServer = "$(DeployServer)"
       }
 
-      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+      if ([string]::IsNullOrWhiteSpace($deployServer) -or $deployServer.StartsWith('$(')) {
         throw "DeployServer es requerido para restaurar backup remoto."
+      }
+
+      foreach ($var in @{ iisSite = $site; iisApp = $app }.GetEnumerator()) {
+        if ([string]::IsNullOrWhiteSpace($var.Value) -or $var.Value.StartsWith('$(')) {
+          throw "La variable '$($var.Key)' no está definida en el Variable Group."
+        }
       }
 
       if ([string]::IsNullOrWhiteSpace($backupFile)) {
@@ -205,7 +211,7 @@ steps:
       Write-Host "═══════════════════════════════════════════════════════════════════════════"
 
       if ($mode -eq "Basic") {
-        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD) -or $env:WEBDEPLOY_USER.StartsWith('$(') -or $env:WEBDEPLOY_PASSWORD.StartsWith('$(')) {
           throw "webDeployConnectionMode=Basic requiere username y password."
         }
 
@@ -265,7 +271,7 @@ steps:
       $maxRetries = ${{ parameters.healthCheckRetries }}
       $retryDelay = ${{ parameters.healthCheckDelaySeconds }}
 
-      if ([string]::IsNullOrWhiteSpace($siteUrl)) {
+      if ([string]::IsNullOrWhiteSpace($siteUrl) -or $siteUrl.StartsWith('$(')) {
         throw "La variable SiteUrl es requerida para Health Check."
       }
 

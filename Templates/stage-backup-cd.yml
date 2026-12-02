@@ -75,6 +75,8 @@ stages:
                     environment: ${{ parameters.environment }}
                     deployServer: ${{ parameters.deployServer }}
                     backupPath: ${{ parameters.backupPath }}
+                    backupFilter: ${{ parameters.backupFilter }}
+                    msdeployPath: ${{ parameters.msdeployPath }}
                     webDeployConnectionMode: ${{ parameters.webDeployConnectionMode }}
                     healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
                     healthCheckRetries: ${{ parameters.healthCheckRetries }}
