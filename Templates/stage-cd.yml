@@ -65,6 +65,10 @@ parameters:
   - name: snykApiWebScanProfile
     type: string
     default: 'normal'
+    values:
+      - lightning
+      - normal
+      - safe
 
   - name: snykApiWebTimeoutMinutes
     type: number
@@ -73,6 +77,11 @@ parameters:
   - name: snykApiWebSeverityThreshold
     type: string
     default: 'HIGH'
+    values:
+      - LOW
+      - MEDIUM
+      - HIGH
+      - CRITICAL
 
   - name: snykApiWebFailOnIssues
     type: boolean

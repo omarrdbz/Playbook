@@ -84,7 +84,7 @@ steps:
   # NU1903 = High
   # NU1904 = Critical
   # ==============================================================================
-  - ${{ if parameters.enableNativeDependencyScan }}:
+  - ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
     - powershell: |
         $auditEnabled = "${{ parameters.enableNativeDependencyScan }}"
         $failOnIssues = "${{ parameters.nativeDependencyFailOnIssues }}"
@@ -141,7 +141,7 @@ steps:
         projects: '${{ parameters.projectPath }}'
         feedsToUse: 'config'
         nugetConfigPath: '${{ parameters.nugetConfigPath }}'
-        ${{ if parameters.enableNativeDependencyScan }}:
+        ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
           restoreArguments: >
             -p:NuGetAudit=${{ parameters.enableNativeDependencyScan }}
             -p:NuGetAuditMode=all
@@ -154,7 +154,7 @@ steps:
       inputs:
         command: 'restore'
         projects: '${{ parameters.projectPath }}'
-        ${{ if parameters.enableNativeDependencyScan }}:
+        ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
           restoreArguments: >
             -p:NuGetAudit=${{ parameters.enableNativeDependencyScan }}
             -p:NuGetAuditMode=all
@@ -181,7 +181,7 @@ steps:
       displayName: '🧪 Test'
       inputs:
         command: 'test'
-        projects: ${{ coalesce(parameters.testProjectPath, '**/*Tests*.csproj') }}
+        projects: "${{ coalesce(parameters.testProjectPath, '**/*Tests*.csproj') }}"
         arguments: >
           --configuration ${{ parameters.buildConfiguration }}
 
@@ -242,12 +242,12 @@ steps:
 
         if ($buildFile -match '[\*\?]') {
           $leaf = Split-Path $buildFile -Leaf
-          $matches = Get-ChildItem -Path "$(System.DefaultWorkingDirectory)" -Recurse -Filter $leaf -File
-          if ($matches.Count -ne 1) {
-            Write-Host "##vso[task.logissue type=error]projectPath '$buildFile' debe resolver a un unico archivo para Fortify ScanCentral. Coincidencias: $($matches.Count)"
+          $found = Get-ChildItem -Path "$(System.DefaultWorkingDirectory)" -Recurse -Filter $leaf -File
+          if ($found.Count -ne 1) {
+            Write-Host "##vso[task.logissue type=error]projectPath '$buildFile' debe resolver a un unico archivo para Fortify ScanCentral. Coincidencias: $($found.Count)"
             exit 1
           }
-          $buildFile = $matches[0].FullName
+          $buildFile = $found[0].FullName
         }
 
         Write-Host "FORTIFY SCANCENTRAL - Package (Offline)"
