@@ -141,9 +141,7 @@ steps:
           throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
         }
 
-        Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
         Write-Host "Password WebDeploy recibido: sí"
-        Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
 
         $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
       }
@@ -243,9 +241,7 @@ steps:
           throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para verificar el sitio remoto."
         }
 
-        Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
         Write-Host "Password WebDeploy recibido: sí"
-        Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
 
         $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
       }
@@ -329,9 +325,7 @@ steps:
           throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para el deploy remoto."
         }
 
-        Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
         Write-Host "Password WebDeploy recibido: sí"
-        Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
 
         $destination = "-dest:contentPath=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
       }
@@ -484,9 +478,7 @@ steps:
               throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para rollback remoto."
             }
 
-            Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
             Write-Host "Password WebDeploy recibido: sí"
-            Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
 
             $destination = "-dest:iisApp=`"$site`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
           }

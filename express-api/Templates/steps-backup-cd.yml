@@ -126,9 +126,7 @@ steps:
           throw "webDeployConnectionMode=Basic requiere username y password."
         }
 
-        Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
         Write-Host "Password WebDeploy recibido: sí"
-        Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
 
         $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
       }
@@ -215,9 +213,7 @@ steps:
           throw "webDeployConnectionMode=Basic requiere username y password."
         }
 
-        Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
         Write-Host "Password WebDeploy recibido: sí"
-        Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
 
         $destination = "-dest:iisApp=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
       }
