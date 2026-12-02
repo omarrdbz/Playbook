@@ -82,7 +82,7 @@ steps:
       version: '${{ parameters.dotnetVersion }}'
 
   # ==============================================================================
-  # SECCIÓN 3: CONFIGURAR NUGET AUDIT  #
+  # SECCIÓN 3: CONFIGURAR NUGET AUDIT
   # NU1901 = Low
   # NU1902 = Moderate
   # NU1903 = High
