@@ -1,0 +1,9 @@
+trigger: none
+
+pr: none
+
+stages:
+  - template: ../../Templates/stage-buildvalidation-ci.yml
+    parameters:
+      projectPath: 'Contoso.MiApp.Web/Contoso.MiApp.Web.csproj'
+      enableNativeDependencyScan: true
