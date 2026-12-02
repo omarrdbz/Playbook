@@ -94,12 +94,29 @@ steps:
     inputs:
         targetType: inline
         script: |
-            @"
-            DB_USER=$(DB_USER)
-            DB_PASSWORD=$(DB_PASSWORD)
-            DB_SERVER=$(DB_SERVER)
-            DB_DATABASE=$(DB_DATABASE)
-            "@ | Set-Content "$(Pipeline.Workspace)\${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)\.env"
+            # Los valores llegan por env (no por macro en el script) para que PowerShell
+            # no interprete caracteres como $ o " dentro de las contraseñas.
+            $vars = [ordered]@{
+                DB_USER     = $env:DB_USER
+                DB_PASSWORD = $env:DB_PASSWORD
+                DB_SERVER   = $env:DB_SERVER
+                DB_DATABASE = $env:DB_DATABASE
+            }
+
+            foreach ($key in $vars.Keys) {
+                $value = $vars[$key]
+                if ([string]::IsNullOrWhiteSpace($value) -or $value.StartsWith('$(')) {
+                    throw "La variable '$key' no está definida en el Variable Group."
+                }
+            }
+
+            $lines = foreach ($key in $vars.Keys) { "$key=$($vars[$key])" }
+            $lines | Set-Content -Path "$(Pipeline.Workspace)\${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)\.env"
+    env:
+        DB_USER: $(DB_USER)
+        DB_PASSWORD: $(DB_PASSWORD)
+        DB_SERVER: $(DB_SERVER)
+        DB_DATABASE: $(DB_DATABASE)
 
   # ==============================================================================
   # PASO 3: Backup pre-deploy
