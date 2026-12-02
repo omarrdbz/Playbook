@@ -1,0 +1,101 @@
+parameters:
+  - name: vmImage
+    type: string
+    default: 'windows-latest'
+
+  - name: artifactName
+    type: string
+    default: 'WebApp'
+
+  - name: projectPath
+    type: string
+    default: ''
+
+  - name: buildConfiguration
+    type: string
+    default: 'Release'
+
+  - name: dotnetVersion
+    type: string
+    default: '10.x'
+
+  - name: nugetConfigPath
+    type: string
+    default: ''
+
+  - name: runTests
+    type: boolean
+    default: false
+
+  - name: testProjectPath
+    type: string
+    default: ''
+
+  - name: enableSnykSCA
+    type: boolean
+    default: false
+
+  - name: snykServiceConnection
+    type: string
+    default: 'sc-snyk'
+
+  - name: snykFailOnIssues
+    type: boolean
+    default: false
+
+  - name: enableNativeDependencyScan
+    type: boolean
+    default: false
+
+  - name: nativeDependencySeverityThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - moderate
+      - high
+      - critical
+
+  - name: nativeDependencyFailOnIssues
+    type: boolean
+    default: false
+
+  - name: enableFortifyPackage
+    type: boolean
+    default: false
+
+  - name: fortifyBuildId
+    type: string
+    default: ''
+
+  - name: prePublishSteps
+    type: stepList
+    default: []
+
+stages:
+  - stage: CI
+    displayName: 'CI - .NET 10 Build, Test, SCA & Fortify Package'
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    jobs:
+      - job: Build
+        displayName: 'Build, Scan & Publish Artifacts'
+        steps:
+          - template: steps-ci.yml
+            parameters:
+              artifactName: ${{ parameters.artifactName }}
+              projectPath: ${{ parameters.projectPath }}
+              buildConfiguration: ${{ parameters.buildConfiguration }}
+              dotnetVersion: ${{ parameters.dotnetVersion }}
+              nugetConfigPath: ${{ parameters.nugetConfigPath }}
+              runTests: ${{ parameters.runTests }}
+              testProjectPath: ${{ parameters.testProjectPath }}
+              enableSnykSCA: ${{ parameters.enableSnykSCA }}
+              snykServiceConnection: ${{ parameters.snykServiceConnection }}
+              snykFailOnIssues: ${{ parameters.snykFailOnIssues }}
+              enableNativeDependencyScan: ${{ parameters.enableNativeDependencyScan }}
+              nativeDependencySeverityThreshold: ${{ parameters.nativeDependencySeverityThreshold }}
+              nativeDependencyFailOnIssues: ${{ parameters.nativeDependencyFailOnIssues }}
+              enableFortifyPackage: ${{ parameters.enableFortifyPackage }}
+              fortifyBuildId: ${{ parameters.fortifyBuildId }}
+              prePublishSteps: ${{ parameters.prePublishSteps }}

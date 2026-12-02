@@ -1,0 +1,532 @@
+parameters:
+  - name: environment
+    type: string
+    default: ''
+
+  - name: artifactName
+    type: string
+    default: 'WebApp'
+
+  - name: deployServer
+    type: string
+    default: ''
+
+  - name: backupPath
+    type: string
+    default: 'C:\deploy-backups\WebApp'
+
+  - name: msdeployPath
+    type: string
+    default: 'C:\Program Files\IIS\Microsoft Web Deploy V3\msdeploy.exe'
+
+  - name: webDeployConnectionMode
+    type: string
+    default: 'Basic'
+    values:
+      - NTLM
+      - Basic
+
+  - name: healthCheckEndpoint
+    type: string
+    default: '/'
+
+  - name: healthCheckRetries
+    type: number
+    default: 3
+
+  - name: healthCheckDelaySeconds
+    type: number
+    default: 10
+
+  - name: enableAutoRollback
+    type: boolean
+    default: true
+
+  - name: maxBackups
+    type: number
+    default: 2
+
+  - name: enableSnykApiWebDAST
+    type: boolean
+    default: false
+
+  - name: snykApiWebTargetId
+    type: string
+    default: ''
+
+  - name: snykApiWebScanProfile
+    type: string
+    default: 'normal'
+    values:
+      - lightning
+      - normal
+      - safe
+
+  - name: snykApiWebTimeoutMinutes
+    type: number
+    default: 60
+
+  - name: snykApiWebSeverityThreshold
+    type: string
+    default: 'HIGH'
+    values:
+      - LOW
+      - MEDIUM
+      - HIGH
+      - CRITICAL
+
+  - name: snykApiWebFailOnIssues
+    type: boolean
+    default: true
+
+steps:
+  # ==============================================================================
+  # PASO 1: Descargar artefacto inmutable construido en CI
+  # ==============================================================================
+  - download: current
+    artifact: '${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
+    displayName: '📥 Descargar Artefacto'
+
+  # ==============================================================================
+  # PASO 2: Transformación de Web.config
+  # ==============================================================================
+  - task: FileTransform@2
+    displayName: '⚙️ Sustituir variables en Web.config'
+    inputs:
+      folderPath: '$(Pipeline.Workspace)/${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
+      jsonTargetFiles: 'appsettings.json'
+      errorOnInvalidSubstitution: true
+
+  # ==============================================================================
+  # PASO 3: Backup pre-deploy
+  # ==============================================================================
+  - powershell: |
+      $msdeployExe  = "${{ parameters.msdeployPath }}"
+      $site         = "$(iisSite)"
+      $app          = "$(iisApp)"
+      $backupPath   = "${{ parameters.backupPath }}"
+      $deployServer = "${{ parameters.deployServer }}"
+      $mode         = "${{ parameters.webDeployConnectionMode }}"
+      $timestamp    = Get-Date -Format "yyyyMMdd-HHmmss"
+      $backupFile   = Join-Path $backupPath "backup-$timestamp.zip"
+
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        $deployServer = "$(DeployServer)"
+      }
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        throw "DeployServer es requerido para backup remoto por Web Deploy."
+      }
+      if (-not (Test-Path $msdeployExe)) {
+        throw "msdeploy.exe no encontrado en: $msdeployExe."
+      }
+
+      $computerName = "https://$deployServer`:8172/MSDeploy.axd?site=$site"
+
+      Write-Host "URL: $computerName"
+      Write-Host "Modo: $mode"
+
+      New-Item -ItemType Directory -Path $backupPath -Force | Out-Null
+
+      if ($mode -eq "Basic") {
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
+          throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
+        }
+
+        Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
+        Write-Host "Password WebDeploy recibido: sí"
+        Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
+
+        $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
+      }
+      else {
+        Write-Host "Autenticación: NTLM"
+
+        $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
+      }
+
+      $msdeployArgs = @(
+        "-verb:sync"
+        $source
+        "-dest:package=`"$backupFile`""
+        "-allowUntrusted"
+        "-retryAttempts:2"
+        "-retryInterval:3000"
+      )
+
+      Write-Host "Ejecutando msdeploy para generar backup..."
+      Write-Host "Archivo destino backup: $backupFile"
+
+      & $msdeployExe @msdeployArgs
+
+      if ($LASTEXITCODE -eq 0) {
+        Write-Host "✅ Backup remoto creado: $backupFile"
+        Write-Host "##vso[task.setvariable variable=LastBackupPath]$backupFile"
+      }
+      else {
+        Write-Host "⚠️ No se pudo crear backup remoto. Si es primer deploy, puede ser esperado."
+        Write-Host "##vso[task.setvariable variable=LastBackupPath]"
+      }
+
+    displayName: '💾 Backup Pre-Deploy'
+    env:
+      WEBDEPLOY_USER: $(username)
+      WEBDEPLOY_PASSWORD: $(password)
+  # ==============================================================================
+  # PASO 4: Limpiar backups antiguos (retención rotativa)
+  # ==============================================================================
+  - powershell: |
+      $backupPath = "${{ parameters.backupPath }}"
+      $maxBackups = ${{ parameters.maxBackups }}
+
+      if (Test-Path $backupPath) {
+        $backups  = Get-ChildItem $backupPath -File -Filter "backup-*.zip" | Sort-Object CreationTime -Descending
+        $toDelete = $backups | Select-Object -Skip $maxBackups
+        if ($toDelete) {
+          $toDelete | ForEach-Object {
+            Write-Host "  🗑️ Eliminando: $($_.Name)"
+            Remove-Item $_.FullName -Recurse -Force
+          }
+          Write-Host "✅ Backups retenidos: $maxBackups"
+        } else {
+          Write-Host "✅ Dentro del límite de retención ($($backups.Count)/$maxBackups)"
+        }
+      } else {
+        New-Item -ItemType Directory -Path $backupPath -Force | Out-Null
+        Write-Host "📁 Directorio de backups creado: $backupPath"
+      }
+    displayName: '🧹 Limpiar Backups Antiguos'
+    continueOnError: true
+
+  # ==============================================================================
+  # PASO 5: Verificar que el sitio IIS existe
+  # ==============================================================================
+  - powershell: |
+      $msdeployExe  = "${{ parameters.msdeployPath }}"
+      $site         = "$(iisSite)"
+      $app          = "$(iisApp)"
+      $deployServer = "${{ parameters.deployServer }}"
+      $mode         = "${{ parameters.webDeployConnectionMode }}"
+
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        $deployServer = "$(DeployServer)"
+      }
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        throw "DeployServer es requerido para verificar el sitio remoto."
+      }
+
+      $computerName = "https://$deployServer`:8172/MSDeploy.axd?site=$site"
+
+      Write-Host "URL: $computerName"
+      Write-Host "Modo: $mode"
+
+      if ($mode -eq "Basic") {
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
+          throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
+        }
+
+        Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
+        Write-Host "Password WebDeploy recibido: sí"
+        Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
+
+        $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
+      }
+      else {
+        Write-Host "Autenticación: NTLM"
+
+        $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
+      }
+
+      $msdeployArgs = @(
+        "-verb:dump"
+        $source
+        "-allowUntrusted"
+      )
+
+      Write-Host "Ejecutando msdeploy para verificar sitio..."
+
+      & $msdeployExe @msdeployArgs
+
+      if ($LASTEXITCODE -eq 0) {
+        Write-Host "✅ Sitio '$site' encontrado en IIS remoto ($deployServer)"
+      } else {
+        Write-Host "##vso[task.logissue type=error]Sitio '$site' no existe en IIS."
+        Write-Host ""
+        Write-Host "═══════════════════════════════════════════════════════════════════════════"
+        Write-Host "  ACCIÓN REQUERIDA"
+        Write-Host "═══════════════════════════════════════════════════════════════════════════"
+        Write-Host "  Crear sitio como administrador en el servidor"
+        Write-Host "═══════════════════════════════════════════════════════════════════════════"
+        exit 1
+      }
+    displayName: '🔍 Verificar Sitio IIS'
+    env:
+      ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
+        WEBDEPLOY_USER: $(username)
+        WEBDEPLOY_PASSWORD: $(password)
+
+  # ==============================================================================
+  # PASO 6: Deploy via Web Deploy (msdeploy.exe)
+  # ==============================================================================
+  - powershell: |
+      $msdeployExe  = "${{ parameters.msdeployPath }}"
+      $site         = "$(iisSite)"
+      $app          = "$(iisApp)"
+      $deployServer = "${{ parameters.deployServer }}"
+      $mode         = "${{ parameters.webDeployConnectionMode }}"
+      $artifactPath = "$(Pipeline.Workspace)/${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)"
+
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        $deployServer = "$(DeployServer)"
+      }
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        throw "DeployServer es requerido para Web Deploy remoto. Configurarlo como parámetro o variable del Variable Group."
+      }
+
+      if (-not (Test-Path $msdeployExe)) {
+        throw "msdeploy.exe no encontrado en: $msdeployExe."
+      }
+
+      $computerName = "https://$deployServer`:8172/MSDeploy.axd?site=$site"
+      Write-Host "URL: $computerName"
+      Write-Host "Modo: $mode"
+
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  DEPLOY CON WEB DEPLOY (MSDeploy)"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Sitio:       $site"
+      Write-Host "  Servidor:    $deployServer"
+      Write-Host "  Artefacto:   $artifactPath"
+      Write-Host "  Modo:        $mode"
+      Write-Host "  Entorno:     ${{ parameters.environment }}"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+
+      if ($mode -eq "Basic") {
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
+          throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
+        }
+
+        Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
+        Write-Host "Password WebDeploy recibido: sí"
+        Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
+
+        $destination = "-dest:contentPath=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
+      }
+      else {
+        Write-Host "Autenticación: NTLM"
+
+        $destination = "-dest:contentPath=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
+      }
+
+      $msdeployArgs = @(
+        "-verb:sync"
+        "-source:contentPath=`"$artifactPath`""
+        $destination
+        "-enableRule:AppOffline"
+        "-enableRule:DoNotDeleteRule"
+        "-allowUntrusted"
+        "-retryAttempts:2"
+        "-retryInterval:3000"
+      )
+
+      Write-Host "Ejecutando msdeploy para desplegar..."
+
+      & $msdeployExe @msdeployArgs
+
+      if ($LASTEXITCODE -ne 0) {
+        throw "Web Deploy falló con código de salida: $LASTEXITCODE"
+      }
+
+      Write-Host ""
+      Write-Host "✅ Deploy completado exitosamente via Web Deploy"
+    displayName: '🚀 Deploy — Web Deploy (msdeploy.exe)'
+    env:
+      ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
+        WEBDEPLOY_USER: $(username)
+        WEBDEPLOY_PASSWORD: $(password)
+
+  # ==============================================================================
+  # PASO 7: Health Check + Auto-Rollback
+  # ==============================================================================
+  - powershell: |
+      $siteUrl       = "$(SiteUrl)"
+      $site          = "$(iisSite)"
+      $endpoint      = "${{ parameters.healthCheckEndpoint }}"
+      $fullUrl       = "${siteUrl}${endpoint}"
+      $maxRetries    = ${{ parameters.healthCheckRetries }}
+      $retryDelay    = ${{ parameters.healthCheckDelaySeconds }}
+      $enableRollback = [System.Convert]::ToBoolean("${{ parameters.enableAutoRollback }}")
+      $lastBackup    = "$(LastBackupPath)"
+      $msdeployExe   = "${{ parameters.msdeployPath }}"
+      $deployServer  = "${{ parameters.deployServer }}"
+      $mode          = "${{ parameters.webDeployConnectionMode }}"
+
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        $deployServer = "$(DeployServer)"
+      }
+
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  HEALTH CHECK"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  URL:      $fullUrl"
+      Write-Host "  Intentos: $maxRetries"
+      Write-Host "  Rollback: $(if ($enableRollback) { 'Habilitado' } else { 'Deshabilitado' })"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+
+      Start-Sleep -Seconds 5
+
+      $success = $false
+
+      for ($i = 1; $i -le $maxRetries; $i++) {
+        try {
+          Write-Host "`nIntento $i de $maxRetries..."
+
+          $response = Invoke-WebRequest `
+            -Uri $fullUrl `
+            -UseBasicParsing `
+            -UseDefaultCredentials `
+            -TimeoutSec 30 `
+            -ErrorAction Stop
+
+          $statusCode = [int]$response.StatusCode
+          $lastStatusCode = $statusCode
+
+          if ($statusCode -lt 500) {
+            Write-Host "✅ Health check exitoso. El sitio respondió HTTP $statusCode"
+            $success = $true
+            break
+          }
+          else {
+            Write-Host "⚠️ El sitio respondió error de servidor HTTP $statusCode"
+            $lastHealthError = "HTTP $statusCode"
+          }
+        }
+        catch {
+          $statusCode = $null
+
+          if ($_.Exception.Response -ne $null) {
+            $statusCode = [int]$_.Exception.Response.StatusCode
+            $lastStatusCode = $statusCode
+            $lastHealthError = "HTTP $statusCode"
+
+            if ($statusCode -lt 500) {
+              Write-Host "✅ Health check exitoso. El sitio respondió HTTP $statusCode"
+              $success = $true
+              break
+            }
+            else {
+              Write-Host "⚠️ El sitio respondió error de servidor HTTP $statusCode"
+            }
+          }
+          else {
+            $lastHealthError = $_.Exception.Message
+            Write-Host "❌ Intento $i falló sin respuesta HTTP válida: $lastHealthError"
+          }
+        }
+
+        if (-not $success -and $i -lt $maxRetries) {
+          Write-Host "   Esperando $retryDelay segundos..."
+          Start-Sleep -Seconds $retryDelay
+        }
+      }
+
+
+      if (-not $success) {
+        if ($enableRollback -and $lastBackup -and (Test-Path $lastBackup)) {
+          Write-Host ""
+          Write-Host "═══════════════════════════════════════════════════════════════════════════"
+          Write-Host "  🔄 ROLLBACK AUTOMÁTICO"
+          Write-Host "═══════════════════════════════════════════════════════════════════════════"
+          Write-Host "  Restaurando desde: $lastBackup"
+
+          if ([string]::IsNullOrWhiteSpace($deployServer)) {
+            throw "DeployServer es requerido para rollback remoto por Web Deploy."
+          }
+
+          $computerName = "https://$deployServer`:8172/MSDeploy.axd?site=$site"
+          Write-Host "URL: $computerName"
+          Write-Host "Modo: $mode"
+
+          if ($mode -eq "Basic") {
+            if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD)) {
+              throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
+            }
+
+            Write-Host "Usuario WebDeploy: $env:WEBDEPLOY_USER"
+            Write-Host "Password WebDeploy recibido: sí"
+            Write-Host "Longitud password recibida: $($env:WEBDEPLOY_PASSWORD.Length)"
+
+            $destination = "-dest:iisApp=`"$site`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
+          }
+          else {
+            Write-Host "Autenticación: NTLM"
+
+            $destination = "-dest:iisApp=`"$site`",computerName=`"$computerName`",authType=`"NTLM`""
+          }
+
+          $rollbackArgs = @(
+            "-verb:sync"
+            "-source:package=`"$lastBackup`""
+            $destination
+            "-enableRule:AppOffline"
+            "-enableRule:DoNotDeleteRule"
+            "-allowUntrusted"
+            "-retryAttempts:2"
+            "-retryInterval:3000"
+          )
+
+          Write-Host "Ejecutando msdeploy para rollback..."
+
+          & $msdeployExe @rollbackArgs
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "Rollback remoto falló con código de salida: $LASTEXITCODE"
+          }
+
+          throw "❌ Deploy falló — rollback ejecutado desde: $lastBackup"
+        } else {
+          throw "❌ Deploy falló — health check no pasó después de $maxRetries intentos (sin backup para rollback)"
+        }
+      }
+    displayName: '🩺 Health Check + Auto-Rollback'
+    env:
+      ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
+        WEBDEPLOY_USER: $(username)
+        WEBDEPLOY_PASSWORD: $(password)
+
+
+
+  # ==============================================================================
+  # PASO 8: Limpieza local del agente self-hosted
+  # ==============================================================================
+  - powershell: |
+      $artifactPath = "$(Pipeline.Workspace)/${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)"
+
+      Write-Host "Limpiando artefacto descargado en: $artifactPath"
+
+      if (Test-Path $artifactPath) {
+        Remove-Item -Path $artifactPath -Recurse -Force
+        Write-Host "✅ Artefacto eliminado del agente."
+      } else {
+        Write-Host "ℹ️ Artefacto no encontrado, nada que limpiar."
+      }
+    displayName: '🧹 Limpiar artefacto descargado'
+    condition: always()
+
+  # ==============================================================================
+  # PASO 9: Resumen del Deploy
+  # ==============================================================================
+  - powershell: |
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  DEPLOY SUMMARY"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+      Write-Host "  Environment:  ${{ parameters.environment }}"
+      Write-Host "  Website:      $(iisApp)"
+      Write-Host "  Site URL:     $(SiteUrl)"
+      Write-Host "  Artifact:     ${{ parameters.artifactName }}"
+      Write-Host "  Build Number: $(Build.BuildNumber)"
+      Write-Host "  Branch:       $(Build.SourceBranchName)"
+      Write-Host "  Deployed By:  $(Build.RequestedFor)"
+      Write-Host "  Timestamp:    $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+      Write-Host "═══════════════════════════════════════════════════════════════════════════"
+    displayName: '📋 Deploy Summary'
+    condition: succeededOrFailed()

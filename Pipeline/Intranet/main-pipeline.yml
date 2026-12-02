@@ -1,0 +1,34 @@
+name: '$(Date:yyyyMMdd).$(Rev:r)'
+
+trigger:
+  branches:
+    include:
+      - master
+  paths:
+    exclude:
+      - '**/*.md'
+      - '**/*.yml'
+      - '**/.gitignore'
+      - Contoso.MiApp.SSIS/**
+      - Contoso.MiApp.API/**
+      - Contoso.MiApp.WebExtranet/**
+      - Contoso.Core/**
+
+pr: none
+
+stages:
+  - template: ../../Templates/stage-ci.yml
+    parameters:
+      artifactName: 'MiAppIntranet'
+      projectPath: 'Contoso.MiApp.Web/Contoso.MiApp.Web.csproj'
+      enableNativeDependencyScan: true
+
+  - template: ../../Templates/stage-cd.yml
+    parameters:
+      environment: 'PROD_MiApp'
+      pool: 'Pool-Dummy-PRD'
+      variableGroupCD: 'vg-miapp-cd-prod'
+      variableGroupSecrets: 'vg-miapp-webdeploy-secrets-prod'
+      artifactName: 'MiAppIntranet'
+      backupPath: 'C:\deploy-backups\MiAppIntranet\PROD'
+      healthCheckRetries: 6

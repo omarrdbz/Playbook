@@ -1,0 +1,289 @@
+parameters:
+  - name: artifactName
+    type: string
+    default: 'WebApp'
+
+  - name: projectPath
+    type: string
+
+  - name: buildConfiguration
+    type: string
+    default: 'Release'
+
+  - name: dotnetVersion
+    type: string
+    default: '10.x'
+
+  - name: nugetConfigPath
+    type: string
+    default: ''
+
+  - name: runTests
+    type: boolean
+    default: false
+
+  - name: testProjectPath
+    type: string
+    default: ''
+
+  - name: enableSnykSCA
+    type: boolean
+    default: false
+
+  - name: snykServiceConnection
+    type: string
+    default: 'sc-snyk'
+
+  - name: snykFailOnIssues
+    type: boolean
+    default: false
+
+  - name: enableNativeDependencyScan
+    type: boolean
+    default: false
+
+  - name: nativeDependencySeverityThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - moderate
+      - high
+      - critical
+
+  - name: nativeDependencyFailOnIssues
+    type: boolean
+    default: false
+
+  - name: enableFortifyPackage
+    type: boolean
+    default: false
+
+  - name: fortifyBuildId
+    type: string
+    default: ''
+
+  - name: prePublishSteps
+    type: stepList
+    default: []
+
+steps:
+  # ==============================================================================
+  # SECCIÓN 1: SETUP
+  # ==============================================================================
+  - task: UseDotNet@2
+    displayName: '🔧 Instalar .NET SDK ${{ parameters.dotnetVersion }}'
+    inputs:
+      packageType: 'sdk'
+      version: '${{ parameters.dotnetVersion }}'
+
+  # ==============================================================================
+  # SECCIÓN 2: CONFIGURAR NUGET AUDIT
+  # NU1901 = Low
+  # NU1902 = Moderate
+  # NU1903 = High
+  # NU1904 = Critical
+  # ==============================================================================
+  - ${{ if parameters.enableNativeDependencyScan }}:
+    - powershell: |
+        $auditEnabled = "${{ parameters.enableNativeDependencyScan }}"
+        $failOnIssues = "${{ parameters.nativeDependencyFailOnIssues }}"
+        $threshold = "${{ parameters.nativeDependencySeverityThreshold }}"
+
+        $failArguments = ""
+
+        if ($auditEnabled -eq "True" -and $failOnIssues -eq "True") {
+          switch ($threshold.ToLowerInvariant()) {
+            "low" {
+              $failArguments = "-warnaserror:NU1901,NU1902,NU1903,NU1904"
+            }
+            "moderate" {
+              $failArguments = "-warnaserror:NU1902,NU1903,NU1904"
+            }
+            "high" {
+              $failArguments = "-warnaserror:NU1903,NU1904"
+            }
+            "critical" {
+              $failArguments = "-warnaserror:NU1904"
+            }
+            default {
+              Write-Host "##vso[task.logissue type=error]Threshold no soportado: $threshold"
+              exit 1
+            }
+          }
+        }
+
+        Write-Host "NuGet Audit habilitado: $auditEnabled"
+        Write-Host "Threshold: $threshold"
+        Write-Host "Fail on issues: $failOnIssues"
+
+        if ([string]::IsNullOrWhiteSpace($failArguments)) {
+          Write-Host "Las vulnerabilidades serán reportadas como warnings."
+        }
+        else {
+          Write-Host "Argumentos para detener el pipeline: $failArguments"
+        }
+
+        Write-Host "##vso[task.setvariable variable=NuGetAuditFailArguments]$failArguments"
+      displayName: '🛡️ Configurar política de NuGet Audit'
+
+
+  # ==============================================================================
+  # SECCIÓN 3: RESTORE
+  # ==============================================================================
+  - ${{ if ne(parameters.nugetConfigPath, '') }}:
+    - task: NuGetAuthenticate@1
+      displayName: '🔐 Autenticar feeds NuGet'
+    - task: DotNetCoreCLI@2
+      displayName: '📦 Restore NuGet Packages'
+      inputs:
+        command: 'restore'
+        projects: '${{ parameters.projectPath }}'
+        feedsToUse: 'config'
+        nugetConfigPath: '${{ parameters.nugetConfigPath }}'
+        ${{ if parameters.enableNativeDependencyScan }}:
+          restoreArguments: >
+            -p:NuGetAudit=${{ parameters.enableNativeDependencyScan }}
+            -p:NuGetAuditMode=all
+            -p:NuGetAuditLevel=${{ parameters.nativeDependencySeverityThreshold }}
+            $(NuGetAuditFailArguments)
+
+  - ${{ if eq(parameters.nugetConfigPath, '') }}:
+    - task: DotNetCoreCLI@2
+      displayName: '📦 Restore NuGet Packages'
+      inputs:
+        command: 'restore'
+        projects: '${{ parameters.projectPath }}'
+        ${{ if parameters.enableNativeDependencyScan }}:
+          restoreArguments: >
+            -p:NuGetAudit=${{ parameters.enableNativeDependencyScan }}
+            -p:NuGetAuditMode=all
+            -p:NuGetAuditLevel=${{ parameters.nativeDependencySeverityThreshold }}
+            $(NuGetAuditFailArguments)
+
+  # ==============================================================================
+  # SECCIÓN 4: BUILD
+  # ==============================================================================
+  - task: DotNetCoreCLI@2
+    displayName: '🔨 Build - ${{ parameters.buildConfiguration }}'
+    inputs:
+      command: 'build'
+      projects: '${{ parameters.projectPath }}'
+      arguments: >
+        --configuration ${{ parameters.buildConfiguration }}
+        --no-restore
+
+  # ==============================================================================
+  # SECCIÓN 5: TEST
+  # ==============================================================================
+  - ${{ if eq(parameters.runTests, true) }}:
+    - task: DotNetCoreCLI@2
+      displayName: '🧪 Test'
+      inputs:
+        command: 'test'
+        projects: ${{ coalesce(parameters.testProjectPath, '**/*Tests*.csproj') }}
+        arguments: >
+          --configuration ${{ parameters.buildConfiguration }}
+
+  # ==============================================================================
+  # SECCIÓN 6: SECURITY Snyk SCA
+  # ==============================================================================
+  - ${{ if eq(parameters.enableSnykSCA, true) }}:
+    - task: SnykSecurityScan@1
+      displayName: '🛡️ SCA - Snyk Open Source'
+      inputs:
+        serviceConnectionEndpoint: '${{ parameters.snykServiceConnection }}'
+        testType: 'app'
+        failOnIssues: ${{ parameters.snykFailOnIssues }}
+
+  # ==============================================================================
+  # SECCIÓN 6.5: REPORTE DEPENDENCY SCAN NATIVO
+  # ==============================================================================
+  - ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
+    - task: DotNetCoreCLI@2
+      displayName: '🔍 Dependency Scan - NuGet Audit'
+      inputs:
+        command: 'custom'
+        custom: 'list'
+        arguments: 'package --vulnerable --include-transitive'
+        projects: '${{ parameters.projectPath }}'
+      continueOnError: false
+
+  # ==============================================================================
+  # SECCIÓN 7: PUBLISH
+  # ==============================================================================
+  - task: DotNetCoreCLI@2
+    displayName: '📤 Publish App'
+    inputs:
+      command: 'publish'
+      projects: '${{ parameters.projectPath }}'
+      publishWebProjects: false
+      zipAfterPublish: false
+      modifyOutputPath: false
+      arguments: >
+        --configuration ${{ parameters.buildConfiguration }}
+        --no-build
+        --no-restore
+        --output $(Build.ArtifactStagingDirectory)/app
+
+  # ==============================================================================
+  # SECCIÓN 8: FORTIFY SCANCENTRAL
+  # ==============================================================================
+  - ${{ if eq(parameters.enableFortifyPackage, true) }}:
+    - powershell: |
+        $buildId    = "${{ coalesce(parameters.fortifyBuildId, parameters.artifactName) }}"
+        $outputFile = "$(Build.ArtifactStagingDirectory)/scancentral-pkg.zip"
+        $buildFile  = "${{ parameters.projectPath }}"
+
+        if (-not (Test-Path $buildFile)) {
+          Write-Host "##vso[task.logissue type=error]No existe el archivo de build: $buildFile"
+          exit 1
+        }
+
+        if ($buildFile -match '[\*\?]') {
+          $leaf = Split-Path $buildFile -Leaf
+          $matches = Get-ChildItem -Path "$(System.DefaultWorkingDirectory)" -Recurse -Filter $leaf -File
+          if ($matches.Count -ne 1) {
+            Write-Host "##vso[task.logissue type=error]projectPath '$buildFile' debe resolver a un unico archivo para Fortify ScanCentral. Coincidencias: $($matches.Count)"
+            exit 1
+          }
+          $buildFile = $matches[0].FullName
+        }
+
+        Write-Host "FORTIFY SCANCENTRAL - Package (Offline)"
+        Write-Host "Build ID:   $buildId"
+        Write-Host "Build Tool: msbuild"
+        Write-Host "Build file: $buildFile"
+        Write-Host "Output:     $outputFile"
+
+        scancentral package `
+          -bt msbuild `
+          -bf $buildFile `
+          -b $buildId `
+          -o $outputFile
+
+        if ($LASTEXITCODE -ne 0) {
+          Write-Host "##vso[task.logissue type=error]ScanCentral package fallo con exit code $LASTEXITCODE"
+          exit $LASTEXITCODE
+        }
+
+        $size = (Get-Item $outputFile).Length / 1MB
+        Write-Host "Paquete creado: $outputFile ($([math]::Round($size, 2)) MB)"
+      displayName: 'Fortify ScanCentral - Package (.NET)'
+
+    - publish: $(Build.ArtifactStagingDirectory)/scancentral-pkg.zip
+      artifact: 'FortifyPackage-$(Build.BuildNumber)'
+      displayName: 'Publicar paquete ScanCentral'
+
+  # ==============================================================================
+  # SECCIÓN 9: STEPS ADICIONALES
+  # ==============================================================================
+  - ${{ each step in parameters.prePublishSteps }}:
+    - ${{ step }}
+
+  # ==============================================================================
+  # SECCIÓN 10: PUBLISH ARTEFACTO
+  # ==============================================================================
+  - publish: '$(Build.ArtifactStagingDirectory)/app'
+    artifact: '${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
+    displayName: 'Publicar Artefacto de Aplicación'

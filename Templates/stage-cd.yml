@@ -1,0 +1,127 @@
+parameters:
+  - name: environment
+    type: string
+
+  - name: pool
+    type: string
+
+  - name: variableGroupCD
+    type: string
+
+  - name: variableGroupSecrets
+    type: string
+
+  - name: artifactName
+    type: string
+    default: 'WebApp'
+
+  - name: deployServer
+    type: string
+    default: ''
+
+  - name: backupPath
+    type: string
+    default: 'C:\deploy-backups\WebApp'
+
+  - name: msdeployPath
+    type: string
+    default: 'C:\Program Files\IIS\Microsoft Web Deploy V3\msdeploy.exe'
+
+  - name: webDeployConnectionMode
+    type: string
+    default: 'Basic'
+    values:
+      - NTLM
+      - Basic
+
+  - name: healthCheckEndpoint
+    type: string
+    default: '/'
+
+  - name: healthCheckRetries
+    type: number
+    default: 3
+
+  - name: healthCheckDelaySeconds
+    type: number
+    default: 10
+
+  - name: enableAutoRollback
+    type: boolean
+    default: false
+
+  - name: maxBackups
+    type: number
+    default: 2
+
+  - name: enableSnykApiWebDAST
+    type: boolean
+    default: false
+
+  - name: snykApiWebTargetId
+    type: string
+    default: ''
+
+  - name: snykApiWebScanProfile
+    type: string
+    default: 'normal'
+
+  - name: snykApiWebTimeoutMinutes
+    type: number
+    default: 60
+
+  - name: snykApiWebSeverityThreshold
+    type: string
+    default: 'HIGH'
+
+  - name: snykApiWebFailOnIssues
+    type: boolean
+    default: false
+
+  - name: dependsOn
+    type: string
+    default: 'CI'
+
+  - name: condition
+    type: string
+    default: 'succeeded()'
+
+stages:
+  - stage: CD_${{ parameters.environment }}
+    displayName: 'CD — Deploy to ${{ parameters.environment }}'
+    dependsOn: ${{ parameters.dependsOn }}
+    condition: ${{ parameters.condition }}
+    variables:
+      - group: ${{ parameters.variableGroupCD }}
+      - group: ${{ parameters.variableGroupSecrets }}
+    pool:
+      name: ${{ parameters.pool }}
+    jobs:
+      - deployment: Deploy
+        displayName: 'Deploy to ${{ parameters.environment }}'
+        workspace:
+          clean: all
+        environment: ${{ parameters.environment }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: steps-cd-iis.yml
+                  parameters:
+                    environment: ${{ parameters.environment }}
+                    artifactName: ${{ parameters.artifactName }}
+                    deployServer: ${{ parameters.deployServer }}
+                    backupPath: ${{ parameters.backupPath }}
+                    msdeployPath: ${{ parameters.msdeployPath }}
+                    webDeployConnectionMode: ${{ parameters.webDeployConnectionMode }}
+                    healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
+                    healthCheckRetries: ${{ parameters.healthCheckRetries }}
+                    healthCheckDelaySeconds: ${{ parameters.healthCheckDelaySeconds }}
+                    enableAutoRollback: ${{ parameters.enableAutoRollback }}
+                    maxBackups: ${{ parameters.maxBackups }}
+                    enableSnykApiWebDAST: ${{ parameters.enableSnykApiWebDAST }}
+                    snykApiWebTargetId: ${{ parameters.snykApiWebTargetId }}
+                    snykApiWebScanProfile: ${{ parameters.snykApiWebScanProfile }}
+                    snykApiWebTimeoutMinutes: ${{ parameters.snykApiWebTimeoutMinutes }}
+                    snykApiWebSeverityThreshold: ${{ parameters.snykApiWebSeverityThreshold }}
+                    snykApiWebFailOnIssues: ${{ parameters.snykApiWebFailOnIssues }}
