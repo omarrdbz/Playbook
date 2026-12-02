@@ -87,6 +87,9 @@ steps:
   # NU1902 = Moderate
   # NU1903 = High
   # NU1904 = Critical
+  # NU1905 = La fuente no da datos de vulnerabilidades (ej. Azure Artifacts sin auditSources)
+  # Se reportan todas las severidades como warning (NuGetAuditLevel=low);
+  # solo las del threshold o mayores se vuelven error.
   # ==============================================================================
   - ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
     - powershell: |
@@ -115,6 +118,8 @@ steps:
               exit 1
             }
           }
+          # Si la fuente no da datos de vulnerabilidades, fallar en lugar de pasar sin revisar.
+          $failArguments += ",NU1905"
         }
 
         Write-Host "NuGet Audit habilitado: $auditEnabled"
@@ -134,6 +139,8 @@ steps:
   # ==============================================================================
   # SECCIÓN 4: RESTORE
   # ==============================================================================
+  # Azure Artifacts no publica datos de vulnerabilidades: el nuget.config que se use
+  # debe incluir <auditSources> con nuget.org. Ver dotnet/nuget.config.example.
   - ${{ if ne(parameters.nugetConfigPath, '') }}:
     - task: NuGetAuthenticate@1
       displayName: '🔐 Autenticar feeds NuGet'
@@ -148,7 +155,7 @@ steps:
           restoreArguments: >
             -p:NuGetAudit=${{ parameters.enableNativeDependencyScan }}
             -p:NuGetAuditMode=all
-            -p:NuGetAuditLevel=${{ parameters.nativeDependencySeverityThreshold }}
+            -p:NuGetAuditLevel=low
             $(NuGetAuditFailArguments)
 
   - ${{ if eq(parameters.nugetConfigPath, '') }}:
@@ -161,7 +168,7 @@ steps:
           restoreArguments: >
             -p:NuGetAudit=${{ parameters.enableNativeDependencyScan }}
             -p:NuGetAuditMode=all
-            -p:NuGetAuditLevel=${{ parameters.nativeDependencySeverityThreshold }}
+            -p:NuGetAuditLevel=low
             $(NuGetAuditFailArguments)
 
   # ==============================================================================

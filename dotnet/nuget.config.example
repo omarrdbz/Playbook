@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Ejemplo de nuget.config para cuando los paquetes vengan de Azure Artifacts.
+
+  Azure Artifacts no publica datos de vulnerabilidades. Sin <auditSources>, NuGet Audit
+  no revisa nada y solo emite NU1905 (el pipeline lo convierte en error si
+  nativeDependencyFailOnIssues=true). Con auditSources apuntando a nuget.org, el audit
+  sigue funcionando aunque los paquetes se descarguen del feed privado.
+
+  Requiere .NET SDK 9.0.100 o mayor (NuGet 6.12) para <auditSources>.
+
+  Uso:
+    1. Copiar como nuget.config en el repo de la aplicación y ajustar la URL del feed.
+    2. Pasar nugetConfigPath: 'nuget.config' al stage de CI y de build validation.
+-->
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="mi-feed" value="https://pkgs.dev.azure.com/mi-organizacion/_packaging/mi-feed/nuget/v3/index.json" />
+  </packageSources>
+
+  <auditSources>
+    <clear />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </auditSources>
+</configuration>
