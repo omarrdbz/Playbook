@@ -1,0 +1,189 @@
+# ==============================================================================
+# ENTRADA ÚNICA — Front React (CI + CD a IIS)
+# ==============================================================================
+# El repo de la aplicación consume esta template con `extends`
+# (ver react-front/examples/azure-pipelines.yml). En los environments de prod se exige con
+# un check "Required template", así que todo deploy a prod pasa por aquí.
+#
+# Los gates de seguridad no se exponen como parámetros: escaneo de
+# dependencias con high/critical bloqueantes, Snyk (si se activa) con el mismo
+# criterio e integridad del artefacto entre CI y CD.
+# ==============================================================================
+
+parameters:
+  # --- Ambiente -----------------------------------------------------------------
+  # dev, staging o prod. Define variable groups, pool, environment de ADO y ruta de backups.
+  - name: environment
+    type: string
+    values:
+      - dev
+      - staging
+      - prod
+
+  # Nombre corto de la app para las convenciones de nombres (ej. 'miapp-api').
+  - name: appName
+    type: string
+
+  # Nombre del artefacto y del sitio en logs (ej. 'MiAppApi').
+  - name: artifactName
+    type: string
+
+  # Vacío = vg-<appName>-cd-<environment>
+  - name: variableGroupCD
+    type: string
+    default: ''
+
+  # Vacío = vg-<appName>-secrets-<environment>
+  - name: variableGroupSecrets
+    type: string
+    default: ''
+
+  # Vacío = <ENVIRONMENT>_<artifactName> (ej. PROD_MiAppApi)
+  - name: adoEnvironment
+    type: string
+    default: ''
+
+  # Vacío = el pool que corresponde en poolByEnvironment
+  - name: pool
+    type: string
+    default: ''
+
+  - name: poolByEnvironment
+    type: object
+    default:
+      dev: 'Pool-Dummy-DEV'
+      staging: 'Pool-Dummy-QA'
+      prod: 'Pool-Dummy-PRD'
+
+  # Vacío = C:\deploy-backups\<artifactName>\<ENVIRONMENT>
+  - name: backupPath
+    type: string
+    default: ''
+
+  # --- CI -----------------------------------------------------------------------
+  - name: nodeVersion
+    type: string
+    default: '22.x'
+
+  - name: packageManager
+    type: string
+    default: 'npm'
+    values:
+      - npm
+      - yarn
+
+  - name: buildScript
+    type: string
+    default: 'build'
+
+  # Carpeta que genera el build
+  - name: outputFolder
+    type: string
+    default: 'dist'
+
+  - name: runTests
+    type: boolean
+    default: false
+
+  - name: testScript
+    type: string
+    default: 'test'
+
+  - name: testResultsPattern
+    type: string
+    default: '**/junit*.xml'
+
+  # --- Seguridad (opcional; los gates de dependencias son fijos) ----------------
+  - name: enableSnykSCA
+    type: boolean
+    default: false
+
+  - name: snykServiceConnection
+    type: string
+    default: 'sc-snyk'
+
+  - name: enableFortifyPackage
+    type: boolean
+    default: false
+
+  - name: fortifyBuildId
+    type: string
+    default: ''
+
+  # --- CD -----------------------------------------------------------------------
+  # Vacío = variable DeployServer del variable group
+  - name: deployServer
+    type: string
+    default: ''
+
+  - name: healthCheckEndpoint
+    type: string
+    default: '/'
+
+  - name: healthCheckRetries
+    type: number
+    default: 3
+
+  - name: enableAutoRollback
+    type: boolean
+    default: false
+
+  # --- Puntos de extensión (validados por Templates/steps-extension.yml) --------
+  # Después del restore, antes del build
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
+  # Después del build y los scans, antes de empaquetar y calcular el hash
+  - name: postBuildSteps
+    type: stepList
+    default: []
+
+  # Después de validar la integridad del artefacto, antes del backup y el deploy
+  - name: preDeploySteps
+    type: stepList
+    default: []
+
+  # Después del health check
+  - name: postDeploySteps
+    type: stepList
+    default: []
+
+stages:
+  - template: Templates/stage-ci.yml
+    parameters:
+      artifactName: ${{ parameters.artifactName }}
+      nodeVersion: ${{ parameters.nodeVersion }}
+      packageManager: ${{ parameters.packageManager }}
+      buildScript: ${{ parameters.buildScript }}
+      outputFolder: ${{ parameters.outputFolder }}
+      runTests: ${{ parameters.runTests }}
+      testScript: ${{ parameters.testScript }}
+      testResultsPattern: ${{ parameters.testResultsPattern }}
+      # Gates fijos: high y critical fallan, moderate y low solo advierten.
+      enableNativeDependencyScan: true
+      nativeDependencySeverityThreshold: 'high'
+      nativeDependencyFailOnIssues: true
+      enableSnykSCA: ${{ parameters.enableSnykSCA }}
+      snykServiceConnection: ${{ parameters.snykServiceConnection }}
+      snykFailOnIssues: true
+      snykFailThreshold: 'high'
+      enableFortifyPackage: ${{ parameters.enableFortifyPackage }}
+      fortifyBuildId: ${{ parameters.fortifyBuildId }}
+      preBuildSteps: ${{ parameters.preBuildSteps }}
+      prePublishSteps: ${{ parameters.postBuildSteps }}
+
+  - template: Templates/stage-cd.yml
+    parameters:
+      environment: ${{ coalesce(parameters.adoEnvironment, format('{0}_{1}', upper(parameters.environment), parameters.artifactName)) }}
+      pool: ${{ coalesce(parameters.pool, parameters.poolByEnvironment[parameters.environment]) }}
+      variableGroupCD: ${{ coalesce(parameters.variableGroupCD, format('vg-{0}-cd-{1}', parameters.appName, parameters.environment)) }}
+      variableGroupSecrets: ${{ coalesce(parameters.variableGroupSecrets, format('vg-{0}-secrets-{1}', parameters.appName, parameters.environment)) }}
+      artifactName: ${{ parameters.artifactName }}
+      deployServer: ${{ parameters.deployServer }}
+      backupPath: ${{ coalesce(parameters.backupPath, format('C:\deploy-backups\{0}\{1}', parameters.artifactName, upper(parameters.environment))) }}
+      healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
+      healthCheckRetries: ${{ parameters.healthCheckRetries }}
+      enableAutoRollback: ${{ parameters.enableAutoRollback }}
+      preDeploySteps: ${{ parameters.preDeploySteps }}
+      postDeploySteps: ${{ parameters.postDeploySteps }}
