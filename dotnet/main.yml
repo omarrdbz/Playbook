@@ -121,6 +121,11 @@ parameters:
     type: boolean
     default: false
 
+  # false si la app no tiene variables que sustituir en appsettings.json
+  - name: transformAppSettings
+    type: boolean
+    default: true
+
   # --- Puntos de extensión (validados por Templates/steps-extension.yml) --------
   # Después del restore, antes del build
   - name: preBuildSteps
@@ -179,3 +184,4 @@ stages:
       enableAutoRollback: ${{ parameters.enableAutoRollback }}
       preDeploySteps: ${{ parameters.preDeploySteps }}
       postDeploySteps: ${{ parameters.postDeploySteps }}
+      transformAppSettings: ${{ parameters.transformAppSettings }}

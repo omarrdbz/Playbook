@@ -103,6 +103,13 @@ parameters:
     type: stepList
     default: []
 
+  # Sustituir variables del variable group en appsettings.json. Poner en false
+  # si la app no tiene nada que sustituir: FileTransform falla cuando ninguna
+  # variable coincide ("Changes are already present in the package").
+  - name: transformAppSettings
+    type: boolean
+    default: true
+
 stages:
   - stage: CD_${{ parameters.environment }}
     displayName: 'CD — Deploy to ${{ parameters.environment }}'
@@ -144,3 +151,4 @@ stages:
                     snykApiWebFailOnIssues: ${{ parameters.snykApiWebFailOnIssues }}
                     preDeploySteps: ${{ parameters.preDeploySteps }}
                     postDeploySteps: ${{ parameters.postDeploySteps }}
+                    transformAppSettings: ${{ parameters.transformAppSettings }}

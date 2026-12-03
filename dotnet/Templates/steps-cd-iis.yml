@@ -86,6 +86,13 @@ parameters:
     type: stepList
     default: []
 
+  # Sustituir variables del variable group en appsettings.json. Poner en false
+  # si la app no tiene nada que sustituir: FileTransform falla cuando ninguna
+  # variable coincide ("Changes are already present in the package").
+  - name: transformAppSettings
+    type: boolean
+    default: true
+
 steps:
   # ==============================================================================
   # PASO 1: Descargar artefacto inmutable construido en CI
@@ -104,12 +111,13 @@ steps:
   # ==============================================================================
   # PASO 2: Transformación de appsettings.json
   # ==============================================================================
-  - task: FileTransform@2
-    displayName: '⚙️ Sustituir variables en appsettings.json'
-    inputs:
-      folderPath: '$(Pipeline.Workspace)/${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
-      jsonTargetFiles: 'appsettings.json'
-      errorOnInvalidSubstitution: true
+  - ${{ if eq(parameters.transformAppSettings, true) }}:
+    - task: FileTransform@2
+      displayName: '⚙️ Sustituir variables en appsettings.json'
+      inputs:
+        folderPath: '$(Pipeline.Workspace)/${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
+        jsonTargetFiles: 'appsettings.json'
+        errorOnInvalidSubstitution: true
 
   # ==============================================================================
   # EXTENSIÓN: preDeploySteps — después de validar el artefacto, antes del backup y el deploy
