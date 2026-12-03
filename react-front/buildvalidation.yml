@@ -1,0 +1,77 @@
+# ==============================================================================
+# BUILD VALIDATION — Front React
+# ==============================================================================
+# Se usa como "Build validation" en la branch policy de main (ver
+# react-front/examples/azure-pipelines-pr.yml). Mismos gates fijos que el CI.
+# No despliega ni publica artefactos.
+# ==============================================================================
+
+parameters:
+  # --- CI -----------------------------------------------------------------------
+  - name: nodeVersion
+    type: string
+    default: '22.x'
+
+  - name: packageManager
+    type: string
+    default: 'npm'
+    values:
+      - npm
+      - yarn
+
+  - name: buildScript
+    type: string
+    default: 'build'
+
+  # Carpeta que genera el build
+  - name: runTests
+    type: boolean
+    default: false
+
+  - name: testScript
+    type: string
+    default: 'test'
+
+  - name: testResultsPattern
+    type: string
+    default: '**/junit*.xml'
+
+  # --- Seguridad (opcional; los gates de dependencias son fijos) ----------------
+  - name: enableSnykSCA
+    type: boolean
+    default: false
+
+  - name: snykServiceConnection
+    type: string
+    default: 'sc-snyk'
+
+  # --- Puntos de extensión (validados por Templates/steps-extension.yml) --------
+  # Después del restore, antes del build
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
+  # Después de los scans
+  - name: postBuildSteps
+    type: stepList
+    default: []
+
+stages:
+  - template: Templates/stage-buildvalidation-ci.yml
+    parameters:
+      nodeVersion: ${{ parameters.nodeVersion }}
+      packageManager: ${{ parameters.packageManager }}
+      buildScript: ${{ parameters.buildScript }}
+      runTests: ${{ parameters.runTests }}
+      testScript: ${{ parameters.testScript }}
+      testResultsPattern: ${{ parameters.testResultsPattern }}
+      # Gates fijos: high y critical fallan, moderate y low solo advierten.
+      enableNativeDependencyScan: true
+      nativeDependencySeverityThreshold: 'high'
+      nativeDependencyFailOnIssues: true
+      enableSnykSCA: ${{ parameters.enableSnykSCA }}
+      snykServiceConnection: ${{ parameters.snykServiceConnection }}
+      snykFailOnIssues: true
+      snykFailThreshold: 'high'
+      preBuildSteps: ${{ parameters.preBuildSteps }}
+      additionalValidationSteps: ${{ parameters.postBuildSteps }}

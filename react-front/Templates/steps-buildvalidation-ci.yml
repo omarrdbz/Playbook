@@ -77,6 +77,10 @@ parameters:
     type: stepList
     default: []
 
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
 steps:
   # ==============================================================================
   # SECCIÓN 1: Información del PR
@@ -130,6 +134,14 @@ steps:
 
     - script: yarn install --frozen-lockfile
       displayName: '📦 yarn install'
+
+  # ==============================================================================
+  # EXTENSIÓN: preBuildSteps — antes del build
+  # ==============================================================================
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: preBuildSteps
+      steps: ${{ parameters.preBuildSteps }}
 
   # ==============================================================================
   # SECCIÓN 4: BUILD — Compilar
@@ -260,8 +272,10 @@ steps:
   # ==============================================================================
   # SECCIÓN 7: STEPS ADICIONALES
   # ==============================================================================
-  - ${{ each step in parameters.additionalValidationSteps }}:
-    - ${{ step }}
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: additionalValidationSteps
+      steps: ${{ parameters.additionalValidationSteps }}
 
   # ==============================================================================
   # SECCIÓN 8: Resumen

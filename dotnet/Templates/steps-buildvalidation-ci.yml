@@ -65,6 +65,10 @@ parameters:
     type: stepList
     default: []
 
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
 steps:
   # ==============================================================================
   # SECCIÓN 1: Información del PR
@@ -182,6 +186,14 @@ steps:
             $(NuGetAuditFailArguments)
 
   # ==============================================================================
+  # EXTENSIÓN: preBuildSteps — antes del build
+  # ==============================================================================
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: preBuildSteps
+      steps: ${{ parameters.preBuildSteps }}
+
+  # ==============================================================================
   # SECCIÓN 5: BUILD
   # ==============================================================================
   - task: DotNetCoreCLI@2
@@ -281,8 +293,10 @@ steps:
   # ==============================================================================
   # SECCIÓN 8: Steps adicionales de validación
   # ==============================================================================
-  - ${{ each step in parameters.additionalValidationSteps }}:
-    - ${{ step }}
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: additionalValidationSteps
+      steps: ${{ parameters.additionalValidationSteps }}
 
   # ==============================================================================
   # SECCIÓN 9: Resumen

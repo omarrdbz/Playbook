@@ -73,6 +73,10 @@ parameters:
     type: stepList
     default: []
 
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
 stages:
   - stage: Build_Validation
     displayName: 'Build - Validation'
@@ -101,3 +105,4 @@ stages:
               nativeDependencySeverityThreshold: ${{ parameters.nativeDependencySeverityThreshold }}
               nativeDependencyFailOnIssues: ${{ parameters.nativeDependencyFailOnIssues }}
               additionalValidationSteps: ${{ parameters.additionalValidationSteps }}
+              preBuildSteps: ${{ parameters.preBuildSteps }}
