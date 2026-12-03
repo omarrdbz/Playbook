@@ -1,0 +1,86 @@
+# ==============================================================================
+# ROLLBACK — .NET (restaurar el último backup en IIS)
+# ==============================================================================
+# Se corre a mano (ver dotnet/examples/azure-pipelines-rollback.yml).
+# Usa las mismas convenciones que main.yml, así que restaura exactamente en el
+# sitio, pool y environment donde desplegó el CD. El health check posterior es
+# fijo. Agregar esta template al check "Required template" de prod junto con
+# main.yml.
+# ==============================================================================
+
+parameters:
+  # --- Ambiente -----------------------------------------------------------------
+  # dev, staging o prod. Define variable groups, pool, environment de ADO y ruta de backups.
+  - name: environment
+    type: string
+    values:
+      - dev
+      - staging
+      - prod
+
+  # Nombre corto de la app para las convenciones de nombres (ej. 'miapp-api').
+  - name: appName
+    type: string
+
+  # Nombre del artefacto y del sitio en logs (ej. 'MiAppApi').
+  - name: artifactName
+    type: string
+
+  # Vacío = vg-<appName>-cd-<environment>
+  - name: variableGroupCD
+    type: string
+    default: ''
+
+  # Vacío = vg-<appName>-secrets-<environment>
+  - name: variableGroupSecrets
+    type: string
+    default: ''
+
+  # Vacío = <ENVIRONMENT>_<artifactName> (ej. PROD_MiAppApi)
+  - name: adoEnvironment
+    type: string
+    default: ''
+
+  # Vacío = el pool que corresponde en poolByEnvironment
+  - name: pool
+    type: string
+    default: ''
+
+  - name: poolByEnvironment
+    type: object
+    default:
+      dev: 'Pool-Dummy-DEV'
+      staging: 'Pool-Dummy-QA'
+      prod: 'Pool-Dummy-PRD'
+
+  # Vacío = C:\deploy-backups\<artifactName>\<ENVIRONMENT>
+  - name: backupPath
+    type: string
+    default: ''
+
+  # --- Restauración -------------------------------------------------------------
+  # Vacío = variable DeployServer del variable group
+  - name: deployServer
+    type: string
+    default: ''
+
+  - name: healthCheckEndpoint
+    type: string
+    default: '/'
+
+  - name: healthCheckRetries
+    type: number
+    default: 3
+
+stages:
+  - template: Templates/stage-backup-cd.yml
+    parameters:
+      environment: ${{ coalesce(parameters.adoEnvironment, format('{0}_{1}', upper(parameters.environment), parameters.artifactName)) }}
+      pool: ${{ coalesce(parameters.pool, parameters.poolByEnvironment[parameters.environment]) }}
+      variableGroupCD: ${{ coalesce(parameters.variableGroupCD, format('vg-{0}-cd-{1}', parameters.appName, parameters.environment)) }}
+      variableGroupSecrets: ${{ coalesce(parameters.variableGroupSecrets, format('vg-{0}-secrets-{1}', parameters.appName, parameters.environment)) }}
+      deployServer: ${{ parameters.deployServer }}
+      backupPath: ${{ coalesce(parameters.backupPath, format('C:\deploy-backups\{0}\{1}', parameters.artifactName, upper(parameters.environment))) }}
+      healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
+      healthCheckRetries: ${{ parameters.healthCheckRetries }}
+      enableHealthCheck: true
