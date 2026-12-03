@@ -6,18 +6,30 @@ Templates centralizadas de CI/CD para apps .NET, APIs Node/Express y fronts Reac
 
 ```
 dotnet/ | express-api/ | react-front/
-├── main.yml                     Entrada única (CI + CD). Es la que consumen las apps.
-├── examples/azure-pipelines.yml Ejemplo para el repo de la app.
-├── Templates/                   Stages y steps (CI, CD, build validation, backup, integridad, extensiones).
-└── Pipeline/                    Pipelines originales, que aún llaman a las templates directamente.
-sql/                             Flujos SQL (dacpac, paquete de despliegue, PR).
+├── main.yml              CI + CD
+├── buildvalidation.yml   Validación de PR (branch policy)
+├── rollback.yml          Restaurar el último backup
+├── examples/             azure-pipelines.yml, -pr.yml y -rollback.yml para el repo de la app
+├── Templates/            Stages y steps (CI, CD, build validation, backup, integridad, extensiones)
+└── Pipeline/             Pipelines originales, que aún llaman a las templates directamente
+sql/
+├── main.yml              CI → paquete → CD
+├── pr.yml                Validación de PR
+├── examples/             azure-pipelines.yml y -pr.yml para el repo de la base
+└── Pipelines/            Templates y pipelines originales
 ```
+
+| Entrada | Archivo en la app | Cómo corre |
+|---|---|---|
+| `main.yml` | `azure-pipelines.yml` | Commit a `main`, o a mano eligiendo el ambiente |
+| `buildvalidation.yml` / `sql/pr.yml` | `azure-pipelines-pr.yml` | Build validation en la branch policy de `main` |
+| `rollback.yml` | `azure-pipelines-rollback.yml` | A mano, eligiendo el ambiente |
 
 ## Cómo se usa
 
-1. Copiar `<stack>/examples/azure-pipelines.yml` en la raíz del repo de la app.
-2. Ajustar `appName`, `artifactName` y los parámetros propios del stack.
-3. Crear el pipeline en Azure DevOps apuntando a ese archivo.
+1. Copiar los archivos de `<stack>/examples/` en la raíz del repo de la app.
+2. Ajustar `appName`, `artifactName` y los parámetros propios del stack. Deben ser los mismos en los tres archivos.
+3. Crear un pipeline en Azure DevOps por cada archivo.
 
 ```yaml
 resources:
@@ -49,6 +61,7 @@ extends:
 | `backupPath` | `C:\deploy-backups\<artifactName>\<ENVIRONMENT>` | Backups pre-deploy en el servidor. |
 | `enableSnykSCA` | `false` | Activa Snyk (requiere la service connection `sc-snyk`). |
 | `deployServer`, `healthCheckEndpoint`, `healthCheckRetries`, `enableAutoRollback` | ver `main.yml` | Ajustes del CD. |
+| `transformAppSettings` (.NET) | `true` | `false` si appsettings.json no tiene variables que sustituir; si no, FileTransform falla con "Changes are already present in the package". |
 
 Cada stack agrega los suyos: `projectPath`, `dotnetVersion` y `nugetConfigPath` en .NET; `nodeVersion`, `packageManager`, `buildScript` y `outputFolder` (front) en JS. La API también necesita `DB_USER`, `DB_PASSWORD`, `DB_SERVER` y `DB_DATABASE` en el variable group del CD.
 
@@ -59,6 +72,14 @@ Cada stack agrega los suyos: `projectPath`, `dotnetVersion` y `nugetConfigPath` 
 - Escaneo de dependencias (NuGet Audit, npm audit o yarn audit): high y critical fallan; moderate y low solo advierten.
 - Snyk, si se activa: falla desde high.
 - Integridad: el CI publica `build-metadata.json` con el SHA256 del artefacto y el CD falla si el artefacto descargado no coincide.
+
+## Base de datos (SQL)
+
+`sql/main.yml` sigue las mismas convenciones: variable group `vg-<appName>-cd-sql-<environment>` y environment `<ENVIRONMENT>_BD`. `allowDataLoss` y `dataLossJustification` se declaran como runtime parameters en el `azure-pipelines.yml` de la base (ver ejemplo) y se pasan a la template.
+
+Gates fijos: validación de scripts de pre y post, integridad del paquete, verificación de que el script siga vigente y `ExcludeObjectTypes` (logins, usuarios, permisos y roles). En prod, además, el respaldo COPY_ONLY es obligatorio y con `allowDataLoss` se usa el environment `PROD_BD_DataLoss`, con sus propios aprobadores.
+
+SQL tiene `preBuildSteps`, `postBuildSteps` y `postDeploySteps`, pero no `preDeploySteps`: correrían con acceso a la base antes del respaldo y del script validado.
 
 ## Puntos de extensión
 
@@ -73,13 +94,19 @@ Cada stack agrega los suyos: `projectPath`, `dotnetVersion` y `nugetConfigPath` 
 
 ## Required template en prod
 
-En cada environment de prod de Azure DevOps: **Approvals and checks → Required template**, con:
+En cada environment de prod de Azure DevOps: **Approvals and checks → Required template**, con el repositorio `DevOps/pipeline-templates`, el ref `refs/tags/v1.0.0` (o el tag vigente) y estas rutas. El check acepta varias; basta con que el pipeline extienda de una.
 
-- Repositorio: `DevOps/pipeline-templates`
-- Ref: `refs/tags/v1.0.0` (o el tag vigente)
-- Ruta: `dotnet/main.yml`, `express-api/main.yml` o `react-front/main.yml`
+| Environment | Rutas |
+|---|---|
+| Apps (`PROD_<artifactName>`) | `<stack>/main.yml` y `<stack>/rollback.yml` |
+| Base (`PROD_BD`) | `sql/main.yml` |
+| Pérdida de datos (`PROD_BD_DataLoss`) | `sql/main.yml` (si no, queda como puerta trasera) |
 
-Así, un pipeline que no extienda de esa template no puede desplegar a prod.
+Así, un pipeline que no extienda de esas templates no puede desplegar a prod.
+
+## Build validation
+
+La validación de PR no usa environments, así que el Required template no aplica. Además, corre con el yml de la rama del PR. Para que nadie quite el `extends` en su propio PR, agregar en la branch policy de `main` revisores obligatorios con filtro de ruta `/azure-pipelines*.yml`.
 
 ## Versionado con tags
 
