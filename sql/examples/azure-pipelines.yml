@@ -1,0 +1,58 @@
+# ==============================================================================
+# EJEMPLO — azure-pipelines.yml para el repo de la base de datos
+# ==============================================================================
+# Los runtime parameters de pérdida de datos tienen que declararse aquí (no en
+# la template) para que aparezcan al correr el pipeline a mano. El trigger por
+# commit siempre usa los valores por defecto: sin pérdida de datos.
+# ==============================================================================
+
+name: '$(Date:yyyyMMdd).$(Rev:r)'
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    exclude:
+      - '**/*.md'
+      - '**/.gitignore'
+
+pr: none
+
+parameters:
+  - name: environment
+    displayName: 'Ambiente'
+    type: string
+    default: 'staging'
+    values:
+      - dev
+      - staging
+      - prod
+
+  - name: allowDataLoss
+    displayName: 'Permitir posible pérdida de datos (acepto el riesgo)'
+    type: boolean
+    default: false
+
+  - name: dataLossJustification
+    displayName: 'Justificación (obligatoria si se permite pérdida de datos)'
+    type: string
+    default: ' '   # Un espacio: Azure DevOps exige un valor por defecto no vacío.
+
+resources:
+  repositories:
+    - repository: templates
+      type: git
+      name: DevOps/pipeline-templates
+      ref: refs/tags/v1.0.0
+
+extends:
+  template: sql/main.yml@templates
+  parameters:
+    environment: ${{ parameters.environment }}
+    appName: 'miapp'
+    sqlProjectPath: 'Database1/Database1.sqlproj'
+    allowDataLoss: ${{ parameters.allowDataLoss }}
+    dataLossJustification: ${{ parameters.dataLossJustification }}
+    # Solo dev y staging (en prod es obligatorio):
+    # backupBeforeDeploy: true

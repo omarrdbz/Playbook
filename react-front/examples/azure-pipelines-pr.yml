@@ -1,0 +1,26 @@
+# ==============================================================================
+# EJEMPLO — azure-pipelines-pr.yml para el repo de la aplicación
+# ==============================================================================
+# Configurarlo como "Build validation" en la branch policy de main
+# (Repos > Branches > main > Branch policies). Agregar también revisores
+# obligatorios con filtro de ruta /azure-pipelines*.yml, para que nadie pueda
+# quitar el `extends` en su propio PR sin aprobación de DevOps.
+# ==============================================================================
+
+name: 'PR.$(Date:yyyyMMdd).$(Rev:r)'
+
+trigger: none
+
+pr: none
+
+resources:
+  repositories:
+    - repository: templates
+      type: git
+      name: DevOps/pipeline-templates
+      ref: refs/tags/v1.0.0
+
+extends:
+  template: react-front/buildvalidation.yml@templates
+  parameters:
+    buildScript: 'build'

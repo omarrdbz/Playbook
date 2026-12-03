@@ -1,0 +1,24 @@
+# ==============================================================================
+# EJEMPLO — azure-pipelines-pr.yml para el repo de la base de datos
+# ==============================================================================
+# Configurarlo como "Build validation" en la branch policy de main, con filtro
+# de rutas (ej. /Database1/*) y revisores obligatorios para /azure-pipelines*.yml.
+# ==============================================================================
+
+name: 'PR.$(Date:yyyyMMdd).$(Rev:r)'
+
+trigger: none
+
+pr: none
+
+resources:
+  repositories:
+    - repository: templates
+      type: git
+      name: DevOps/pipeline-templates
+      ref: refs/tags/v1.0.0
+
+extends:
+  template: sql/pr.yml@templates
+  parameters:
+    sqlProjectPath: 'Database1/Database1.sqlproj'

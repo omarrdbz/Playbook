@@ -1,0 +1,36 @@
+# ==============================================================================
+# EJEMPLO — azure-pipelines-rollback.yml para el repo de la aplicación
+# ==============================================================================
+# Restaura el último backup del sitio. Se corre a mano eligiendo el ambiente.
+# Usar los mismos appName y artifactName que en azure-pipelines.yml.
+# ==============================================================================
+
+name: 'Rollback.$(Date:yyyyMMdd).$(Rev:r)'
+
+trigger: none
+
+pr: none
+
+parameters:
+  - name: environment
+    displayName: 'Ambiente a restaurar'
+    type: string
+    default: 'prod'
+    values:
+      - dev
+      - staging
+      - prod
+
+resources:
+  repositories:
+    - repository: templates
+      type: git
+      name: DevOps/pipeline-templates
+      ref: refs/tags/v1.0.0
+
+extends:
+  template: express-api/rollback.yml@templates
+  parameters:
+    environment: ${{ parameters.environment }}
+    appName: 'miapp-api'
+    artifactName: 'MiAppApi'

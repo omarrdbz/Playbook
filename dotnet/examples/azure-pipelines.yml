@@ -46,6 +46,7 @@ extends:
     artifactName: 'MiAppIntranet'
     projectPath: 'Contoso.MiApp.Web/Contoso.MiApp.Web.csproj'
     healthCheckRetries: 6
+    # transformAppSettings: false   # si appsettings.json no tiene variables que sustituir
 
     # Puntos de extensión opcionales (no se permiten checkout, download,
     # publish, template ni tareas de artefactos):
