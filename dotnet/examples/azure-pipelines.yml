@@ -1,0 +1,57 @@
+# ==============================================================================
+# EJEMPLO — azure-pipelines.yml para el repo de la aplicación
+# ==============================================================================
+# Copiar en la raíz del repo de la app. Toda la lógica vive en el repo central
+# DevOps/pipeline-templates; aquí solo van los datos de la app.
+# Cambiar de versión de las templates = cambiar el tag en `ref`.
+# ==============================================================================
+
+name: '$(Date:yyyyMMdd).$(Rev:r)'
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    exclude:
+      - '**/*.md'
+      - '**/.gitignore'
+      - Contoso.MiApp.API/**
+
+pr: none
+
+# Ambiente al lanzar el pipeline a mano. El trigger de main usa el default.
+parameters:
+  - name: environment
+    displayName: 'Ambiente'
+    type: string
+    default: 'prod'
+    values:
+      - dev
+      - staging
+      - prod
+
+resources:
+  repositories:
+    - repository: templates
+      type: git
+      name: DevOps/pipeline-templates
+      ref: refs/tags/v1.0.0
+
+extends:
+  template: dotnet/main.yml@templates
+  parameters:
+    environment: ${{ parameters.environment }}
+    appName: 'miapp'
+    artifactName: 'MiAppIntranet'
+    projectPath: 'Contoso.MiApp.Web/Contoso.MiApp.Web.csproj'
+    healthCheckRetries: 6
+
+    # Puntos de extensión opcionales (no se permiten checkout, download,
+    # publish, template ni tareas de artefactos):
+    # preBuildSteps:
+    #   - script: echo "Antes del build"
+    #     displayName: 'Paso propio antes del build'
+    # postBuildSteps: []
+    # preDeploySteps: []
+    # postDeploySteps: []
