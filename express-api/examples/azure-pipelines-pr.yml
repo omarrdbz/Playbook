@@ -22,4 +22,8 @@ resources:
 
 extends:
   template: express-api/buildvalidation.yml@templates
-  parameters: {}
+  # Todos los parámetros tienen default. Descomentar solo lo que cambie:
+  # parameters:
+  #   packageManager: 'yarn'
+  #   buildScript: 'build'
+  #   enableSnykSCA: true
