@@ -81,6 +81,10 @@ parameters:
     type: stepList
     default: []
 
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
 stages:
   - stage: CI
     displayName: 'CI - .NET 10 Build, Test, SCA & Fortify Package'
@@ -109,3 +113,4 @@ stages:
               enableFortifyPackage: ${{ parameters.enableFortifyPackage }}
               fortifyBuildId: ${{ parameters.fortifyBuildId }}
               prePublishSteps: ${{ parameters.prePublishSteps }}
+              preBuildSteps: ${{ parameters.preBuildSteps }}

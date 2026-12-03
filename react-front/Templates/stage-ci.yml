@@ -89,6 +89,10 @@ parameters:
     type: stepList
     default: []
 
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
 stages:
   - stage: CI
     displayName: 'CI — Build, Test, SCA & Fortify Package'
@@ -118,3 +122,4 @@ stages:
               enableFortifyPackage: ${{ parameters.enableFortifyPackage }}
               fortifyBuildId: ${{ parameters.fortifyBuildId }}
               prePublishSteps: ${{ parameters.prePublishSteps }}
+              preBuildSteps: ${{ parameters.preBuildSteps }}

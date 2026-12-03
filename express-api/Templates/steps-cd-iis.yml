@@ -78,6 +78,14 @@ parameters:
     type: boolean
     default: false
 
+  - name: preDeploySteps
+    type: stepList
+    default: []
+
+  - name: postDeploySteps
+    type: stepList
+    default: []
+
 steps:
   # ==============================================================================
   # PASO 1: Descargar artefacto inmutable construido en CI
@@ -128,6 +136,14 @@ steps:
         DB_PASSWORD: $(DB_PASSWORD)
         DB_SERVER: $(DB_SERVER)
         DB_DATABASE: $(DB_DATABASE)
+
+  # ==============================================================================
+  # EXTENSIÓN: preDeploySteps — después de validar el artefacto, antes del backup y el deploy
+  # ==============================================================================
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: preDeploySteps
+      steps: ${{ parameters.preDeploySteps }}
 
   # ==============================================================================
   # PASO 3: Backup pre-deploy
@@ -548,6 +564,14 @@ steps:
         WEBDEPLOY_PASSWORD: $(password)
 
 
+
+  # ==============================================================================
+  # EXTENSIÓN: postDeploySteps — después del health check
+  # ==============================================================================
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: postDeploySteps
+      steps: ${{ parameters.postDeploySteps }}
 
   # ==============================================================================
   # PASO 8: Limpieza local del agente self-hosted

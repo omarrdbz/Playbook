@@ -81,6 +81,10 @@ parameters:
     type: stepList
     default: []
 
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
 steps:
   # ==============================================================================
   # SECCIÓN 1: SETUP — Instalar herramientas según tecnología
@@ -118,6 +122,14 @@ steps:
 
     - script: yarn install --frozen-lockfile
       displayName: '📦 yarn install'
+
+  # ==============================================================================
+  # EXTENSIÓN: preBuildSteps — antes del build
+  # ==============================================================================
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: preBuildSteps
+      steps: ${{ parameters.preBuildSteps }}
 
   # ==============================================================================
   # SECCIÓN 3: BUILD — Compilar
@@ -269,8 +281,10 @@ steps:
   # ==============================================================================
   # SECCIÓN 7: STEPS ADICIONALES (pre-publish hook)
   # ==============================================================================
-  - ${{ each step in parameters.prePublishSteps }}:
-    - ${{ step }}
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: prePublishSteps
+      steps: ${{ parameters.prePublishSteps }}
 
   # ==============================================================================
   # SECCIÓN 8: PUBLISH — Generar y publicar artefacto inmutable de la app

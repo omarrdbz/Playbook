@@ -95,6 +95,14 @@ parameters:
     type: string
     default: 'succeeded()'
 
+  - name: preDeploySteps
+    type: stepList
+    default: []
+
+  - name: postDeploySteps
+    type: stepList
+    default: []
+
 stages:
   - stage: CD_${{ parameters.environment }}
     displayName: 'CD — Deploy to ${{ parameters.environment }}'
@@ -134,3 +142,5 @@ stages:
                     snykApiWebTimeoutMinutes: ${{ parameters.snykApiWebTimeoutMinutes }}
                     snykApiWebSeverityThreshold: ${{ parameters.snykApiWebSeverityThreshold }}
                     snykApiWebFailOnIssues: ${{ parameters.snykApiWebFailOnIssues }}
+                    preDeploySteps: ${{ parameters.preDeploySteps }}
+                    postDeploySteps: ${{ parameters.postDeploySteps }}
