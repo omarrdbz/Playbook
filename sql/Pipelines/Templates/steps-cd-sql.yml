@@ -26,6 +26,10 @@ parameters:
     type: boolean
     default: false
 
+  - name: postDeploySteps
+    type: stepList
+    default: []
+
 steps:
   # ==============================================================================
   # SECCION 1: DESCARGAR PAQUETE DE DESPLIEGUE
@@ -364,6 +368,14 @@ steps:
     env:
       ALLOW_DATA_LOSS: ${{ parameters.allowDataLoss }}
       DATA_LOSS_JUSTIFICATION: ${{ parameters.dataLossJustification }}
+
+  # ==============================================================================
+  # EXTENSIÓN: postDeploySteps — después de ejecutar el script
+  # ==============================================================================
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: postDeploySteps
+      steps: ${{ parameters.postDeploySteps }}
 
   # ==============================================================================
   # SECCION 8: RESUMEN

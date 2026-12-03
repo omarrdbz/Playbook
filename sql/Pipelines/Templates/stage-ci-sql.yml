@@ -30,6 +30,10 @@ parameters:
     type: number
     default: 60
 
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
 stages:
   - stage: CI_SQL_PROJECT
     displayName: 'CI - SQL Project'
@@ -48,3 +52,4 @@ stages:
               buildConfiguration: ${{ parameters.buildConfiguration }}
               deploymentFolder: ${{ parameters.deploymentFolder }}
               prePublishSteps: ${{ parameters.prePublishSteps }}
+              preBuildSteps: ${{ parameters.preBuildSteps }}

@@ -52,6 +52,10 @@ parameters:
     type: number
     default: 60
 
+  - name: postDeploySteps
+    type: stepList
+    default: []
+
 stages:
   - stage: CD_${{ parameters.environment }}
     displayName: 'CD - Deploy to ${{ parameters.environment }}'
@@ -83,3 +87,4 @@ stages:
                     backupBeforeDeploy: ${{ parameters.backupBeforeDeploy }}
                     allowDataLoss: ${{ parameters.allowDataLoss }}
                     dataLossJustification: ${{ parameters.dataLossJustification }}
+                    postDeploySteps: ${{ parameters.postDeploySteps }}

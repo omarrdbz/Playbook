@@ -1,0 +1,144 @@
+# ==============================================================================
+# ENTRADA ÚNICA — Base de datos SQL (CI → paquete → CD)
+# ==============================================================================
+# El repo de la base consume esta template con `extends`
+# (ver sql/examples/azure-pipelines.yml). En los environments de BD se exige
+# con un check "Required template", incluido el environment de pérdida de datos.
+#
+# Gates fijos (no se exponen como parámetros):
+#   - Validación de los scripts de pre y post, e integridad del paquete.
+#   - Verificación en CD de que el script siga vigente contra la base destino.
+#   - ExcludeObjectTypes: logins, usuarios, permisos y roles no se tocan.
+#   - En prod: respaldo COPY_ONLY obligatorio y, con allowDataLoss, environment
+#     aparte (<ENVIRONMENT>_BD_DataLoss) con sus propios aprobadores.
+# ==============================================================================
+
+parameters:
+  # --- Ambiente -----------------------------------------------------------------
+  # dev, staging o prod. Define variable group, pool y environment de ADO.
+  - name: environment
+    type: string
+    values:
+      - dev
+      - staging
+      - prod
+
+  # Nombre corto de la base para las convenciones de nombres (ej. 'miapp').
+  - name: appName
+    type: string
+
+  # Vacío = vg-<appName>-cd-sql-<environment>
+  - name: variableGroupCD
+    type: string
+    default: ''
+
+  # Vacío = <ENVIRONMENT>_BD (ej. PROD_BD)
+  - name: adoEnvironment
+    type: string
+    default: ''
+
+  # Vacío = el pool que corresponde en poolByEnvironment
+  - name: pool
+    type: string
+    default: ''
+
+  - name: poolByEnvironment
+    type: object
+    default:
+      dev: 'Pool-Dummy-DEV'
+      staging: 'Pool-Dummy-QA'
+      prod: 'Pool-Dummy-PRD'
+
+  # --- CI -----------------------------------------------------------------------
+  # Ruta al .sqlproj (ej. 'Database1/Database1.sqlproj')
+  - name: sqlProjectPath
+    type: string
+
+  - name: buildConfiguration
+    type: string
+    default: 'Release'
+
+  # --- Herramientas en el agente ------------------------------------------------
+  - name: sqlcmdPath
+    type: string
+    default: 'C:\Tools\sqlcmd\sqlcmd.exe'
+
+  # Vacío = buscar SqlPackage en las rutas de instalación conocidas
+  - name: sqlPackagePath
+    type: string
+    default: ''
+
+  # --- Pérdida de datos (vienen de los runtime parameters del pipeline) ---------
+  - name: allowDataLoss
+    type: boolean
+    default: false
+
+  - name: dataLossJustification
+    type: string
+    default: ' '
+
+  # Solo dev y staging. En prod siempre es <adoEnvironment>_DataLoss.
+  - name: dataLossEnvironment
+    type: string
+    default: ''
+
+  # Solo dev y staging. En prod el respaldo es obligatorio.
+  - name: backupBeforeDeploy
+    type: boolean
+    default: false
+
+  # --- Puntos de extensión (validados por Templates/steps-extension.yml) --------
+  # Antes de validar y compilar el proyecto
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
+  # Después de compilar y generar la metadata, antes de publicar el DACPAC
+  - name: postBuildSteps
+    type: stepList
+    default: []
+
+  # Después de ejecutar el script (ej. pruebas rápidas)
+  - name: postDeploySteps
+    type: stepList
+    default: []
+
+# Sin preDeploySteps a propósito: correrían con acceso a la base antes del
+# respaldo y del script validado.
+
+stages:
+  - template: Pipelines/Templates/stage-ci-sql.yml
+    parameters:
+      artifactName: 'Dacpac'
+      sqlProjectPath: ${{ parameters.sqlProjectPath }}
+      buildConfiguration: ${{ parameters.buildConfiguration }}
+      preBuildSteps: ${{ parameters.preBuildSteps }}
+      prePublishSteps: ${{ parameters.postBuildSteps }}
+
+  - template: Pipelines/Templates/stage-sql-deployment-package.yml
+    parameters:
+      sourceArtifactName: 'Dacpac'
+      pool: ${{ coalesce(parameters.pool, parameters.poolByEnvironment[parameters.environment]) }}
+      variableGroupCD: ${{ coalesce(parameters.variableGroupCD, format('vg-{0}-cd-sql-{1}', parameters.appName, parameters.environment)) }}
+      sqlPackagePath: ${{ parameters.sqlPackagePath }}
+      # Fijo: la seguridad de la base (logins, usuarios, permisos y roles) no se despliega.
+      additionalSqlPackageArguments: '/p:ExcludeObjectTypes=Logins;Users;Permissions;RoleMembership;DatabaseRoles;ApplicationRoles;Audits'
+      allowDataLoss: ${{ parameters.allowDataLoss }}
+      dataLossJustification: ${{ parameters.dataLossJustification }}
+
+  - template: Pipelines/Templates/stage-cd-sql.yml
+    parameters:
+      environment: ${{ coalesce(parameters.adoEnvironment, format('{0}_BD', upper(parameters.environment))) }}
+      pool: ${{ coalesce(parameters.pool, parameters.poolByEnvironment[parameters.environment]) }}
+      variableGroupCD: ${{ coalesce(parameters.variableGroupCD, format('vg-{0}-cd-sql-{1}', parameters.appName, parameters.environment)) }}
+      sqlcmdPath: ${{ parameters.sqlcmdPath }}
+      sqlPackagePath: ${{ parameters.sqlPackagePath }}
+      allowDataLoss: ${{ parameters.allowDataLoss }}
+      dataLossJustification: ${{ parameters.dataLossJustification }}
+      postDeploySteps: ${{ parameters.postDeploySteps }}
+      ${{ if eq(parameters.environment, 'prod') }}:
+        backupBeforeDeploy: true
+        dataLossEnvironment: ${{ format('{0}_DataLoss', coalesce(parameters.adoEnvironment, format('{0}_BD', upper(parameters.environment)))) }}
+      ${{ else }}:
+        backupBeforeDeploy: ${{ parameters.backupBeforeDeploy }}
+        dataLossEnvironment: ${{ parameters.dataLossEnvironment }}

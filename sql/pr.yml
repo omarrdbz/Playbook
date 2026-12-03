@@ -1,0 +1,22 @@
+# ==============================================================================
+# VALIDACIÓN DE PR — Base de datos SQL
+# ==============================================================================
+# Se usa como "Build validation" en la branch policy de main (ver
+# sql/examples/azure-pipelines-pr.yml). Valida los scripts de pre y post y
+# compila el proyecto. No despliega.
+# ==============================================================================
+
+parameters:
+  # Ruta al .sqlproj (ej. 'Database1/Database1.sqlproj')
+  - name: sqlProjectPath
+    type: string
+
+  - name: buildConfiguration
+    type: string
+    default: 'Release'
+
+stages:
+  - template: Pipelines/Templates/stage-pr-sql.yml
+    parameters:
+      sqlProjectPath: ${{ parameters.sqlProjectPath }}
+      buildConfiguration: ${{ parameters.buildConfiguration }}

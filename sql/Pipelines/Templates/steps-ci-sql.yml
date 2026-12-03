@@ -22,7 +22,19 @@ parameters:
     type: stepList
     default: []
 
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
 steps:
+  # ==============================================================================
+  # EXTENSIÓN: preBuildSteps — antes de validar y compilar
+  # ==============================================================================
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: preBuildSteps
+      steps: ${{ parameters.preBuildSteps }}
+
   # ==============================================================================
   # SECCIONES 1-4: VALIDAR, COMPILAR Y LOCALIZAR DACPAC (compartido con PR)
   # ==============================================================================
@@ -72,8 +84,10 @@ steps:
   # ==============================================================================
   # SECCION 6: STEPS ADICIONALES
   # ==============================================================================
-  - ${{ each step in parameters.prePublishSteps }}:
-    - ${{ step }}
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: prePublishSteps
+      steps: ${{ parameters.prePublishSteps }}
 
   # ==============================================================================
   # SECCION 7: PUBLICAR DACPAC
