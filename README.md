@@ -63,7 +63,7 @@ extends:
 | `deployServer`, `healthCheckEndpoint`, `healthCheckRetries`, `enableAutoRollback` | ver `main.yml` | Ajustes del CD. |
 | `transformAppSettings` (.NET) | `true` | `false` si appsettings.json no tiene variables que sustituir; si no, FileTransform falla con "Changes are already present in the package". |
 
-Cada stack agrega los suyos: `projectPath`, `dotnetVersion` y `nugetConfigPath` en .NET; `nodeVersion`, `packageManager`, `buildScript` y `outputFolder` (front) en JS. La API también necesita `DB_USER`, `DB_PASSWORD`, `DB_SERVER` y `DB_DATABASE` en el variable group del CD.
+Cada stack agrega los suyos: `projectPath`, `dotnetVersion` y `nugetConfigPath` en .NET; `nodeVersion`, `packageManager`, `buildScript` y `outputFolder` (front) en JS, y en el front `workingDirectory` si el `package.json` está en una subcarpeta del repo. La API también necesita `DB_USER`, `DB_PASSWORD`, `DB_SERVER` y `DB_DATABASE` en el variable group del CD.
 
 ## Gates fijos
 

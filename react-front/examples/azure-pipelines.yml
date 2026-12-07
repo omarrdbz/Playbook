@@ -45,6 +45,9 @@ extends:
     artifactName: 'MiAppFront'
     buildScript: 'build'
     outputFolder: 'dist'
+    # Solo si el package.json no está en la raíz del repo. outputFolder es
+    # relativo a esta carpeta.
+    # workingDirectory: 'miapp.ui'
 
     # Puntos de extensión opcionales (no se permiten checkout, download,
     # publish, template ni tareas de artefactos):

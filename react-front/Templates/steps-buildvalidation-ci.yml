@@ -1,4 +1,10 @@
 parameters:
+  # Carpeta del repo donde está el package.json, relativa a la raíz y sin / al
+  # inicio ni al final (ej. 'miapp.ui'). Vacío = raíz del repo.
+  - name: workingDirectory
+    type: string
+    default: ''
+
   - name: runTests
     type: boolean
     default: false
@@ -113,13 +119,17 @@ steps:
     - task: Cache@2
       displayName: '⚡ Cache npm'
       inputs:
-        key: 'npm | "$(Agent.OS)" | package-lock.json'
+        ${{ if eq(parameters.workingDirectory, '') }}:
+          key: 'npm | "$(Agent.OS)" | package-lock.json'
+        ${{ else }}:
+          key: 'npm | "$(Agent.OS)" | ${{ parameters.workingDirectory }}/package-lock.json'
         restoreKeys: |
           npm | "$(Agent.OS)"
         path: $(Pipeline.Workspace)/.npm
 
     - script: npm ci
       displayName: '📦 npm ci'
+      workingDirectory: '$(System.DefaultWorkingDirectory)/${{ parameters.workingDirectory }}'
       env:
         npm_config_cache: $(Pipeline.Workspace)/.npm
 
@@ -127,13 +137,17 @@ steps:
     - task: Cache@2
       displayName: '⚡ Cache Yarn'
       inputs:
-        key: 'yarn | "$(Agent.OS)" | yarn.lock'
+        ${{ if eq(parameters.workingDirectory, '') }}:
+          key: 'yarn | "$(Agent.OS)" | yarn.lock'
+        ${{ else }}:
+          key: 'yarn | "$(Agent.OS)" | ${{ parameters.workingDirectory }}/yarn.lock'
         restoreKeys: |
           yarn | "$(Agent.OS)"
         path: $(Pipeline.Workspace)/.yarn
 
     - script: yarn install --frozen-lockfile
       displayName: '📦 yarn install'
+      workingDirectory: '$(System.DefaultWorkingDirectory)/${{ parameters.workingDirectory }}'
 
   # ==============================================================================
   # EXTENSIÓN: preBuildSteps — antes del build
@@ -150,6 +164,7 @@ steps:
   - ${{ if ne(parameters.buildScript, '') }}:
     - script: ${{ parameters.packageManager }} run ${{ parameters.buildScript }}
       displayName: '🔨 Build — ${{ parameters.packageManager }} run ${{ parameters.buildScript }}'
+      workingDirectory: '$(System.DefaultWorkingDirectory)/${{ parameters.workingDirectory }}'
 
   # ==============================================================================
   # SECCIÓN 5: TEST — Ejecutar tests unitarios
@@ -157,6 +172,7 @@ steps:
   - ${{ if eq(parameters.runTests, true) }}:
     - script: ${{ parameters.packageManager }} run ${{ parameters.testScript }}
       displayName: '🧪 Test — ${{ parameters.packageManager }} run ${{ parameters.testScript }}'
+      workingDirectory: '$(System.DefaultWorkingDirectory)/${{ parameters.workingDirectory }}'
 
     - task: PublishTestResults@2
       displayName: '📊 Publicar resultados de pruebas'
@@ -164,6 +180,7 @@ steps:
       inputs:
         testResultsFormat: 'JUnit'
         testResultsFiles: '${{ parameters.testResultsPattern }}'
+        searchFolder: '$(System.DefaultWorkingDirectory)/${{ parameters.workingDirectory }}'
         failTaskOnFailedTests: false
         mergeTestResults: true
 
@@ -175,6 +192,7 @@ steps:
       displayName: '🛡️ SCA — Snyk Open Source'
       inputs:
         serviceConnectionEndpoint: '${{ parameters.snykServiceConnection }}'
+        testDirectory: '$(System.DefaultWorkingDirectory)/${{ parameters.workingDirectory }}'
         testType: 'app'
         failOnIssues: ${{ parameters.snykFailOnIssues }}
         severityThreshold: 'low'                                  # reportar todas las severidades
@@ -226,6 +244,7 @@ steps:
         }
         exit 0
       displayName: '🔍 Dependency Scan — npm audit'
+      workingDirectory: '$(System.DefaultWorkingDirectory)/${{ parameters.workingDirectory }}'
 
   - ${{ if and(eq(parameters.enableNativeDependencyScan, true), eq(parameters.packageManager, 'yarn')) }}:
     - powershell: |
@@ -268,6 +287,7 @@ steps:
         }
         exit 0
       displayName: '🔍 Dependency Scan — yarn audit'
+      workingDirectory: '$(System.DefaultWorkingDirectory)/${{ parameters.workingDirectory }}'
 
   # ==============================================================================
   # SECCIÓN 7: STEPS ADICIONALES

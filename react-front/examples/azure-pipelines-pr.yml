@@ -24,3 +24,5 @@ extends:
   template: react-front/buildvalidation.yml@templates
   parameters:
     buildScript: 'build'
+    # Solo si el package.json no está en la raíz del repo.
+    # workingDirectory: 'miapp.ui'

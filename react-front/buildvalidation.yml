@@ -8,6 +8,13 @@
 
 parameters:
   # --- CI -----------------------------------------------------------------------
+  # Subcarpeta del repo donde está el package.json (ej. 'miapp.ui'), sin / al
+  # inicio ni al final. Restore, build, tests y scans corren ahí y outputFolder
+  # es relativo a ella. Vacío = raíz del repo.
+  - name: workingDirectory
+    type: string
+    default: ''
+
   - name: nodeVersion
     type: string
     default: '22.x'
@@ -23,7 +30,6 @@ parameters:
     type: string
     default: 'build'
 
-  # Carpeta que genera el build
   - name: runTests
     type: boolean
     default: false
@@ -59,6 +65,7 @@ parameters:
 stages:
   - template: Templates/stage-buildvalidation-ci.yml
     parameters:
+      workingDirectory: ${{ parameters.workingDirectory }}
       nodeVersion: ${{ parameters.nodeVersion }}
       packageManager: ${{ parameters.packageManager }}
       buildScript: ${{ parameters.buildScript }}

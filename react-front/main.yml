@@ -61,6 +61,13 @@ parameters:
     default: ''
 
   # --- CI -----------------------------------------------------------------------
+  # Subcarpeta del repo donde está el package.json (ej. 'miapp.ui'), sin / al
+  # inicio ni al final. Restore, build, tests y scans corren ahí y outputFolder
+  # es relativo a ella. Vacío = raíz del repo.
+  - name: workingDirectory
+    type: string
+    default: ''
+
   - name: nodeVersion
     type: string
     default: '22.x'
@@ -153,6 +160,7 @@ stages:
   - template: Templates/stage-ci.yml
     parameters:
       artifactName: ${{ parameters.artifactName }}
+      workingDirectory: ${{ parameters.workingDirectory }}
       nodeVersion: ${{ parameters.nodeVersion }}
       packageManager: ${{ parameters.packageManager }}
       buildScript: ${{ parameters.buildScript }}

@@ -1,4 +1,10 @@
 parameters:
+  # Carpeta del repo donde está el package.json, relativa a la raíz y sin / al
+  # inicio ni al final (ej. 'miapp.ui'). Vacío = raíz del repo.
+  - name: workingDirectory
+    type: string
+    default: ''
+
   - name: vmImage
     type: string
     default: 'windows-latest'
@@ -91,6 +97,7 @@ stages:
 
           - template: steps-buildvalidation-ci.yml
             parameters:
+              workingDirectory: ${{ parameters.workingDirectory }}
               runTests: ${{ parameters.runTests }}
               testResultsPattern: ${{ parameters.testResultsPattern }}
               nodeVersion: ${{ parameters.nodeVersion }}
