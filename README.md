@@ -1,17 +1,17 @@
 # Playbook — Templates de Azure Pipelines
 
-Templates centralizadas de CI/CD para apps .NET, APIs Node/Express y fronts React desplegados en IIS, más los flujos de base de datos (SQL). La idea es que vivan en un repo central de Azure DevOps (`DevOps/pipeline-templates`) y que cada app solo tenga un `azure-pipelines.yml` corto que las consume con `extends`.
+Templates centralizadas de CI/CD para apps .NET y .NET Framework, APIs Node/Express y fronts React desplegados en IIS, más los flujos de base de datos (SQL). La idea es que vivan en un repo central de Azure DevOps (`DevOps/pipeline-templates`) y que cada app solo tenga un `azure-pipelines.yml` corto que las consume con `extends`.
 
 ## Estructura
 
 ```
-dotnet/ | express-api/ | react-front/
+dotnet/ | dotnet-framework/ | express-api/ | react-front/
 ├── main.yml              CI + CD
 ├── buildvalidation.yml   Validación de PR (branch policy)
 ├── rollback.yml          Restaurar el último backup
 ├── examples/             azure-pipelines.yml, -pr.yml y -rollback.yml para el repo de la app
 ├── Templates/            Stages y steps (CI, CD, build validation, backup, integridad, extensiones)
-└── Pipeline/             Pipelines originales, que aún llaman a las templates directamente
+└── Pipeline/             Pipelines originales, que aún llaman a las templates directamente (no aplica a dotnet-framework/)
 sql/
 ├── main.yml              CI → paquete → CD
 ├── pr.yml                Validación de PR
@@ -60,10 +60,38 @@ extends:
 | `pool` | según `poolByEnvironment` | `dev` → Pool-Dummy-DEV, `staging` → Pool-Dummy-QA, `prod` → Pool-Dummy-PRD. |
 | `backupPath` | `C:\deploy-backups\<artifactName>\<ENVIRONMENT>` | Backups pre-deploy en el servidor. |
 | `enableSnykSCA` | `false` | Activa Snyk (requiere la service connection `sc-snyk`). |
-| `deployServer`, `healthCheckEndpoint`, `healthCheckRetries`, `enableAutoRollback` | ver `main.yml` | Ajustes del CD. |
+| `healthCheckEndpoint` | `''` (raíz de `SiteUrl`) | Ruta que se agrega a `SiteUrl` para el health check. |
+| `healthCheckRetries` | `6` | Intentos del health check. |
+| `deployServer`, `enableAutoRollback` | ver `main.yml` | Ajustes del CD. |
 | `transformAppSettings` (.NET) | `true` | `false` si appsettings.json no tiene variables que sustituir; si no, FileTransform falla con "Changes are already present in the package". |
+| `transformWebConfig` (.NET Framework) | `true` | Lo mismo para Web.config (appSettings, connectionStrings y configSections). |
 
-Cada stack agrega los suyos: `projectPath`, `dotnetVersion` y `nugetConfigPath` en .NET; `nodeVersion`, `packageManager`, `buildScript` y `outputFolder` (front) en JS, y en el front `workingDirectory` si el `package.json` está en una subcarpeta del repo. La API también necesita `DB_USER`, `DB_PASSWORD`, `DB_SERVER` y `DB_DATABASE` en el variable group del CD.
+Cada stack agrega los suyos: `projectPath`, `dotnetVersion` y `nugetConfigPath` en .NET; `targetFramework` (4.7, 4.7.1, 4.7.2, 4.8 o 4.8.1), `solutionPath`, `projectPath` y `nugetConfigPath` en .NET Framework; `nodeVersion`, `packageManager`, `buildScript` y `outputFolder` (front) en JS, y en el front `workingDirectory` si el `package.json` está en una subcarpeta del repo. La API también necesita `DB_USER`, `DB_PASSWORD`, `DB_SERVER` y `DB_DATABASE` en el variable group del CD.
+
+## .NET Framework
+
+`dotnet-framework/` sigue las mismas convenciones que `dotnet/`, con estas diferencias:
+
+- El CI corre en `windows-latest` con NuGet, MSBuild (VSBuild) y VSTest. Compila la solución completa y publica el proyecto web con Web Deploy a carpeta, que ya aplica `Web.Release.config`.
+- Antes del build valida que el agente tenga el targeting pack de `targetFramework` y que el `.csproj` declare esa versión. Si el runtime del agente es menor, falla solo cuando `runTests` es `true`.
+- NuGet Audit se evalúa en la salida del `nuget restore` (funciona con `packages.config` y `PackageReference`). Para feeds de Azure Artifacts aplica el mismo `dotnet/nuget.config.example`.
+- El CD es el de .NET, pero sustituye variables en `Web.config` en lugar de `appsettings.json`.
+
+### Liberación con aprobación UAT (`enableUatRestriction: true`)
+
+Para apps donde los usuarios deben validar antes de abrir el sitio a todos. El CD se vuelve tres stages:
+
+1. **Deploy restringido** en el environment `<ENVIRONMENT>_<artifactName>_RESTRICTED`: genera backup y despliega con un `<ipSecurity>` en `Web.config` que solo deja entrar las IPs de `MaintenanceAllowedIPs` y localhost.
+2. **Aprobación UAT** en el environment `<ENVIRONMENT>_<artifactName>_UAT`: ahí se configuran como aprobadores los usuarios que validan.
+3. **Deploy abierto** en el environment de siempre: mismo artefacto sin la restricción y sin backup nuevo. Si falla y `enableAutoRollback` está activo, restaura el backup del paso 1 (la versión anterior).
+
+Requisitos:
+
+- Variable group `vg-<appName>-uat-<environment>` (o `variableGroupUAT`) con `MaintenanceAllowedIPs`: IPs separadas por coma; los rangos van como `IP/SubnetMask`, por ejemplo `10.0.0.0/255.255.255.0`.
+- En el servidor IIS: el feature **IP and Domain Restrictions** instalado y la sección desbloqueada (`appcmd unlock config -section:system.webServer/security/ipSecurity`). Si no, el sitio responde 500.19 en el paso 1.
+- El health check acepta cualquier respuesta menor a 500, así que el 403 que devuelve el bloqueo no lo hace fallar.
+- `preDeploySteps` y `postDeploySteps` corren en los dos deploys.
+- Si se rechaza la aprobación, el sitio queda restringido con la versión nueva: correr el rollback para volver a la anterior.
 
 ## Gates fijos
 
@@ -99,6 +127,7 @@ En cada environment de prod de Azure DevOps: **Approvals and checks → Required
 | Environment | Rutas |
 |---|---|
 | Apps (`PROD_<artifactName>`) | `<stack>/main.yml` y `<stack>/rollback.yml` |
+| Deploy restringido (`PROD_<artifactName>_RESTRICTED`) | `dotnet-framework/main.yml` |
 | Base (`PROD_BD`) | `sql/main.yml` |
 | Pérdida de datos (`PROD_BD_DataLoss`) | `sql/main.yml` (si no, queda como puerta trasera) |
 

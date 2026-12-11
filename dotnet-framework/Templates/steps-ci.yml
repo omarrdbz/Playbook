@@ -1,0 +1,472 @@
+parameters:
+  - name: artifactName
+    type: string
+    default: 'WebApp'
+
+  # Versión de .NET Framework del proyecto. Se usa para validar el agente
+  # (targeting pack y runtime) y que coincida con el .csproj.
+  - name: targetFramework
+    type: string
+    values:
+      - '4.7'
+      - '4.7.1'
+      - '4.7.2'
+      - '4.8'
+      - '4.8.1'
+
+  - name: solutionPath
+    type: string
+    default: '**/*.sln'
+
+  # .csproj del proyecto web que se publica (ej. 'Contoso.MiApp.Web/Contoso.MiApp.Web.csproj')
+  - name: projectPath
+    type: string
+
+  - name: buildConfiguration
+    type: string
+    default: 'Release'
+
+  # Plataforma de la solución (.sln) y del proyecto (.csproj): Visual Studio las
+  # nombra distinto ("Any CPU" en la solución, "AnyCPU" en el proyecto).
+  - name: buildPlatform
+    type: string
+    default: 'Any CPU'
+
+  - name: publishPlatform
+    type: string
+    default: 'AnyCPU'
+
+  - name: vsVersion
+    type: string
+    default: '17.0'
+
+  - name: msbuildArchitecture
+    type: string
+    default: 'x64'
+    values:
+      - x86
+      - x64
+
+  # <auditSources> en nuget.config requiere NuGet 6.12 o mayor
+  - name: nugetVersion
+    type: string
+    default: '6.x'
+
+  - name: nugetConfigPath
+    type: string
+    default: ''
+
+  - name: runTests
+    type: boolean
+    default: false
+
+  - name: testAssemblyPattern
+    type: string
+    default: |
+      **\*test*.dll
+      **\*tests*.dll
+      !**\*TestAdapter.dll
+      !**\obj\**
+      !**\packages\**
+
+  - name: enableSnykSCA
+    type: boolean
+    default: false
+
+  - name: snykServiceConnection
+    type: string
+    default: 'sc-snyk'
+
+  - name: snykFailOnIssues
+    type: boolean
+    default: true
+
+  # Severidad mínima que hace fallar a Snyk (las menores solo se reportan).
+  - name: snykFailThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - medium
+      - high
+      - critical
+
+  - name: enableNativeDependencyScan
+    type: boolean
+    default: false
+
+  - name: nativeDependencySeverityThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - moderate
+      - high
+      - critical
+
+  - name: nativeDependencyFailOnIssues
+    type: boolean
+    default: true
+
+  - name: enableFortifyPackage
+    type: boolean
+    default: false
+
+  - name: fortifyBuildId
+    type: string
+    default: ''
+
+  - name: prePublishSteps
+    type: stepList
+    default: []
+
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
+steps:
+  # ==============================================================================
+  # SECCIÓN 1: VALIDACIÓN DEL AGENTE
+  # Falla antes del build si falta el targeting pack (si no, MSBuild falla después
+  # con MSB3644) o si el .csproj apunta a otra versión de .NET Framework.
+  # ==============================================================================
+  - powershell: |
+      $target      = "${{ parameters.targetFramework }}"
+      $runTests    = [System.Convert]::ToBoolean("${{ parameters.runTests }}")
+      $projectPath = "${{ parameters.projectPath }}"
+
+      # Release mínimo del runtime por versión:
+      # https://learn.microsoft.com/dotnet/framework/install/how-to-determine-which-versions-are-installed
+      $minRelease = @{
+        '4.7'   = 460798
+        '4.7.1' = 461308
+        '4.7.2' = 461808
+        '4.8'   = 528040
+        '4.8.1' = 533320
+      }
+      $tfm = 'net' + $target.Replace('.', '')
+      $hasErrors = $false
+
+      # --- Targeting pack (necesario para compilar) ------------------------------
+      $refAssemblies = Join-Path ${env:ProgramFiles(x86)} "Reference Assemblies\Microsoft\Framework\.NETFramework\v$target"
+      if (Test-Path $refAssemblies) {
+        Write-Host "Targeting pack .NET Framework $target encontrado: $refAssemblies"
+      }
+      else {
+        Write-Host "##vso[task.logissue type=error]Falta el targeting pack de .NET Framework $target ($refAssemblies). Instalar el Developer Pack $target en el agente."
+        $hasErrors = $true
+      }
+
+      # --- Runtime (necesario para correr los tests) -----------------------------
+      $release = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -Name Release -ErrorAction SilentlyContinue).Release
+      Write-Host "Release key del runtime: $release (mínimo para $target`: $($minRelease[$target]))"
+      if (-not $release -or $release -lt $minRelease[$target]) {
+        $type = if ($runTests) { 'error' } else { 'warning' }
+        Write-Host "##vso[task.logissue type=$type]El runtime instalado es menor que .NET Framework $target. Los tests no podrán ejecutarse en este agente."
+        if ($runTests) { $hasErrors = $true }
+      }
+
+      # --- MSBuild ----------------------------------------------------------------
+      $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+      $vsVersion = $null
+      if (Test-Path $vswhere) {
+        $vsVersion = & $vswhere -latest -products * -requires Microsoft.Component.MSBuild -property installationVersion
+      }
+      if ($vsVersion) {
+        Write-Host "Visual Studio / Build Tools con MSBuild: $vsVersion"
+      }
+      else {
+        Write-Host "##vso[task.logissue type=error]No se encontró Visual Studio ni Build Tools con MSBuild en el agente."
+        $hasErrors = $true
+      }
+
+      # --- Versión del .csproj ----------------------------------------------------
+      # Proyecto clásico: <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+      # Proyecto SDK:     <TargetFramework>net48</TargetFramework>
+      if (Test-Path $projectPath) {
+        $csproj = Get-Content $projectPath -Raw
+        $declared = $null
+        if ($csproj -match '<TargetFrameworkVersion>\s*v([\d\.]+)\s*</TargetFrameworkVersion>') {
+          $declared = $Matches[1]
+          $matchesTarget = ($declared -eq $target)
+        }
+        elseif ($csproj -match '<TargetFrameworks?>\s*([^<]+)</TargetFrameworks?>') {
+          $declared = $Matches[1].Trim()
+          $matchesTarget = ($declared -split ';' | ForEach-Object { $_.Trim() }) -contains $tfm
+        }
+        if ($null -eq $declared) {
+          Write-Host "##vso[task.logissue type=warning]No se encontró la versión de .NET Framework en $projectPath."
+        }
+        elseif (-not $matchesTarget) {
+          Write-Host "##vso[task.logissue type=error]targetFramework '$target' no coincide con el .csproj ($declared)."
+          $hasErrors = $true
+        }
+        else {
+          Write-Host "El .csproj declara .NET Framework $target."
+        }
+      }
+      else {
+        Write-Host "##vso[task.logissue type=error]No existe projectPath: $projectPath"
+        $hasErrors = $true
+      }
+
+      if ($hasErrors) { exit 1 }
+      Write-Host "✅ Agente listo para .NET Framework $target"
+    displayName: '🔧 Validar agente .NET Framework ${{ parameters.targetFramework }}'
+
+  # ==============================================================================
+  # SECCIÓN 2: RESTORE + NUGET AUDIT
+  # NU1901 = Low
+  # NU1902 = Moderate
+  # NU1903 = High
+  # NU1904 = Critical
+  # NU1905 = La fuente no da datos de vulnerabilidades (ej. Azure Artifacts sin auditSources)
+  # Criterio: severidad >= threshold falla (si failOnIssues), el resto solo advierte.
+  # nuget.exe no tiene -warnaserror, por eso se evalúa la salida del restore.
+  # ==============================================================================
+  - task: NuGetToolInstaller@1
+    displayName: '🔧 Instalar NuGet ${{ parameters.nugetVersion }}'
+    inputs:
+      versionSpec: '${{ parameters.nugetVersion }}'
+
+  # Azure Artifacts no publica datos de vulnerabilidades: el nuget.config que se use
+  # debe incluir <auditSources> con nuget.org. Ver dotnet/nuget.config.example.
+  - ${{ if ne(parameters.nugetConfigPath, '') }}:
+    - task: NuGetAuthenticate@1
+      displayName: '🔐 Autenticar feeds NuGet'
+
+  - powershell: |
+      $solution     = "${{ parameters.solutionPath }}"
+      $configFile   = "${{ parameters.nugetConfigPath }}"
+      $auditEnabled = [System.Convert]::ToBoolean("${{ parameters.enableNativeDependencyScan }}")
+      $failOnIssues = [System.Convert]::ToBoolean("${{ parameters.nativeDependencyFailOnIssues }}")
+      $threshold    = "${{ parameters.nativeDependencySeverityThreshold }}"
+
+      if ($solution -match '[\*\?]') {
+        $leaf  = Split-Path $solution -Leaf
+        $found = @(Get-ChildItem -Path "$(System.DefaultWorkingDirectory)" -Recurse -Filter $leaf -File)
+        if ($found.Count -ne 1) {
+          Write-Host "##vso[task.logissue type=error]solutionPath '$solution' debe resolver a un único archivo. Coincidencias: $($found.Count)"
+          exit 1
+        }
+        $solution = $found[0].FullName
+      }
+
+      $nuget = Get-Command nuget.exe -ErrorAction SilentlyContinue
+      if (-not $nuget) {
+        Write-Host "##vso[task.logissue type=error]No se encontró nuget.exe en el PATH."
+        exit 1
+      }
+
+      $nugetArgs = @('restore', $solution, '-NonInteractive', '-Verbosity', 'detailed')
+      if (-not [string]::IsNullOrWhiteSpace($configFile)) {
+        $nugetArgs += @('-ConfigFile', $configFile)
+      }
+
+      Write-Host "Restore: $solution"
+      & $nuget.Source @nugetArgs | Tee-Object -Variable restoreOutput
+      $restoreExit = $LASTEXITCODE
+      if ($restoreExit -ne 0) {
+        Write-Host "##vso[task.logissue type=error]nuget restore terminó con código $restoreExit."
+        exit $restoreExit
+      }
+
+      if (-not $auditEnabled) { exit 0 }
+
+      # Una misma advertencia puede aparecer varias veces en la salida detallada.
+      $levels   = @('low', 'moderate', 'high', 'critical')
+      $codes    = @{ NU1901 = 'low'; NU1902 = 'moderate'; NU1903 = 'high'; NU1904 = 'critical' }
+      $findings = @{ low = @(); moderate = @(); high = @(); critical = @() }
+      $noAuditData = @()
+
+      $lines = $restoreOutput | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match 'NU190[1-5]' } | Sort-Object -Unique
+      foreach ($line in $lines) {
+        if ($line -match 'NU1905') { $noAuditData += $line; continue }
+        foreach ($code in $codes.Keys) {
+          if ($line -match $code) { $findings[$codes[$code]] += $line; break }
+        }
+      }
+
+      $blocking = 0
+      $total    = 0
+      $minIndex = [array]::IndexOf($levels, $threshold)
+      for ($i = 0; $i -lt $levels.Count; $i++) {
+        $level = $levels[$i]
+        $n = $findings[$level].Count
+        if ($n -eq 0) { continue }
+        $total += $n
+        if ($i -ge $minIndex) {
+          $blocking += $n
+          $type = if ($failOnIssues) { 'error' } else { 'warning' }
+        } else {
+          $type = 'warning'
+        }
+        Write-Host "##vso[task.logissue type=$type]NuGet: $n vulnerabilidad(es) $level."
+        $findings[$level] | Select-Object -First 20 | ForEach-Object { Write-Host "  $_" }
+      }
+
+      # Si la fuente no da datos de vulnerabilidades, fallar en lugar de pasar sin revisar.
+      if ($noAuditData.Count -gt 0) {
+        $type = if ($failOnIssues) { 'error' } else { 'warning' }
+        Write-Host "##vso[task.logissue type=$type]NU1905: una fuente no da datos de vulnerabilidades. Agregar <auditSources> al nuget.config."
+        if ($failOnIssues) { exit 1 }
+      }
+
+      if ($blocking -gt 0 -and $failOnIssues) {
+        Write-Host "##vso[task.logissue type=error]NuGet encontró $blocking vulnerabilidad(es) de severidad $threshold o mayor."
+        exit 1
+      }
+      if ($total -gt 0) {
+        Write-Host "##vso[task.complete result=SucceededWithIssues;]Se encontraron vulnerabilidades, revisar las advertencias."
+      }
+      else {
+        Write-Host "✅ Sin vulnerabilidades conocidas."
+      }
+      exit 0
+    ${{ if eq(parameters.enableNativeDependencyScan, true) }}:
+      displayName: '📦 Restore NuGet Packages + 🔍 NuGet Audit'
+    ${{ else }}:
+      displayName: '📦 Restore NuGet Packages'
+
+  # ==============================================================================
+  # EXTENSIÓN: preBuildSteps — antes del build
+  # ==============================================================================
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: preBuildSteps
+      steps: ${{ parameters.preBuildSteps }}
+
+  # ==============================================================================
+  # SECCIÓN 3: BUILD
+  # Se compila la solución completa para que existan los ensamblados de tests.
+  # ==============================================================================
+  - task: VSBuild@1
+    displayName: '🔨 Build - ${{ parameters.buildConfiguration }}'
+    inputs:
+      solution: '${{ parameters.solutionPath }}'
+      vsVersion: '${{ parameters.vsVersion }}'
+      platform: '${{ parameters.buildPlatform }}'
+      configuration: '${{ parameters.buildConfiguration }}'
+      msbuildArchitecture: '${{ parameters.msbuildArchitecture }}'
+      restoreNugetPackages: false
+
+  # ==============================================================================
+  # SECCIÓN 4: TEST
+  # ==============================================================================
+  - ${{ if eq(parameters.runTests, true) }}:
+    - task: VSTest@2
+      displayName: '🧪 Test'
+      inputs:
+        testSelector: 'testAssemblies'
+        testAssemblyVer2: ${{ parameters.testAssemblyPattern }}
+        searchFolder: '$(System.DefaultWorkingDirectory)'
+        platform: '${{ parameters.buildPlatform }}'
+        configuration: '${{ parameters.buildConfiguration }}'
+        diagnosticsEnabled: true
+
+  # ==============================================================================
+  # SECCIÓN 5: SECURITY Snyk SCA
+  # ==============================================================================
+  - ${{ if eq(parameters.enableSnykSCA, true) }}:
+    - task: SnykSecurityScan@1
+      displayName: '🛡️ SCA - Snyk Open Source'
+      inputs:
+        serviceConnectionEndpoint: '${{ parameters.snykServiceConnection }}'
+        testType: 'app'
+        failOnIssues: ${{ parameters.snykFailOnIssues }}
+        severityThreshold: 'low'                                  # reportar todas las severidades
+        failOnThreshold: '${{ parameters.snykFailThreshold }}'    # fallar solo desde este nivel
+        additionalArguments: '--all-projects'                     # encontrar los .csproj / packages.config en subcarpetas
+
+  # ==============================================================================
+  # SECCIÓN 6: PUBLISH
+  # Web Deploy a carpeta: aplica la transformación Web.<Configuración>.config.
+  # ==============================================================================
+  - task: VSBuild@1
+    displayName: '📤 Publish App'
+    inputs:
+      solution: '${{ parameters.projectPath }}'
+      vsVersion: '${{ parameters.vsVersion }}'
+      platform: '${{ parameters.publishPlatform }}'
+      configuration: '${{ parameters.buildConfiguration }}'
+      msbuildArchitecture: '${{ parameters.msbuildArchitecture }}'
+      restoreNugetPackages: false
+      msbuildArgs: >
+        /p:DeployOnBuild=true
+        /p:DeployDefaultTarget=WebPublish
+        /p:WebPublishMethod=FileSystem
+        /p:DeleteExistingFiles=true
+        /p:PublishUrl="$(Build.ArtifactStagingDirectory)\app"
+
+  # ==============================================================================
+  # SECCIÓN 7: FORTIFY SCANCENTRAL
+  # ==============================================================================
+  - ${{ if eq(parameters.enableFortifyPackage, true) }}:
+    - powershell: |
+        $buildId    = "${{ coalesce(parameters.fortifyBuildId, parameters.artifactName) }}"
+        $outputFile = "$(Build.ArtifactStagingDirectory)\scancentral-pkg.zip"
+        $buildFile  = "${{ parameters.solutionPath }}"
+
+        if ($buildFile -match '[\*\?]') {
+          $leaf  = Split-Path $buildFile -Leaf
+          $found = @(Get-ChildItem -Path "$(System.DefaultWorkingDirectory)" -Recurse -Filter $leaf -File)
+          if ($found.Count -ne 1) {
+            Write-Host "##vso[task.logissue type=error]solutionPath '$buildFile' debe resolver a un único archivo para Fortify ScanCentral. Coincidencias: $($found.Count)"
+            exit 1
+          }
+          $buildFile = $found[0].FullName
+        }
+
+        if (-not (Test-Path $buildFile)) {
+          Write-Host "##vso[task.logissue type=error]No existe el archivo de build: $buildFile"
+          exit 1
+        }
+
+        Write-Host "FORTIFY SCANCENTRAL - Package (Offline)"
+        Write-Host "Build ID:   $buildId"
+        Write-Host "Build Tool: msbuild"
+        Write-Host "Build file: $buildFile"
+        Write-Host "Output:     $outputFile"
+
+        scancentral package `
+          -bt msbuild `
+          -bf $buildFile `
+          -b $buildId `
+          -o $outputFile
+
+        if ($LASTEXITCODE -ne 0) {
+          Write-Host "##vso[task.logissue type=error]ScanCentral package fallo con exit code $LASTEXITCODE"
+          exit $LASTEXITCODE
+        }
+
+        $size = (Get-Item $outputFile).Length / 1MB
+        Write-Host "Paquete creado: $outputFile ($([math]::Round($size, 2)) MB)"
+      displayName: 'Fortify ScanCentral - Package (.NET Framework)'
+
+    - publish: $(Build.ArtifactStagingDirectory)\scancentral-pkg.zip
+      artifact: 'FortifyPackage-$(Build.BuildNumber)'
+      displayName: 'Publicar paquete ScanCentral'
+
+  # ==============================================================================
+  # SECCIÓN 8: STEPS ADICIONALES
+  # ==============================================================================
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: prePublishSteps
+      steps: ${{ parameters.prePublishSteps }}
+
+  # ==============================================================================
+  # SECCIÓN 8.5: METADATA E INTEGRIDAD DEL ARTEFACTO
+  # ==============================================================================
+  - template: steps-artifact-integrity-ci.yml
+    parameters:
+      artifactName: ${{ parameters.artifactName }}
+      artifactPath: '$(Build.ArtifactStagingDirectory)\app'
+      technology: 'dotnet-framework-${{ parameters.targetFramework }}'
+
+  # ==============================================================================
+  # SECCIÓN 9: PUBLISH ARTEFACTO INMUTABLE
+  # ==============================================================================
+  - publish: '$(Build.ArtifactStagingDirectory)\app'
+    artifact: '${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
+    displayName: 'Publicar Artefacto de Aplicación'

@@ -1,0 +1,173 @@
+parameters:
+  - name: environment
+    type: string
+
+  - name: pool
+    type: string
+
+  - name: variableGroupCD
+    type: string
+
+  - name: variableGroupSecrets
+    type: string
+
+  - name: artifactName
+    type: string
+    default: 'WebApp'
+
+  - name: deployServer
+    type: string
+    default: ''
+
+  - name: backupPath
+    type: string
+    default: 'C:\deploy-backups\WebApp'
+
+  - name: msdeployPath
+    type: string
+    default: 'C:\Program Files\IIS\Microsoft Web Deploy V3\msdeploy.exe'
+
+  - name: webDeployConnectionMode
+    type: string
+    default: 'Basic'
+    values:
+      - NTLM
+      - Basic
+
+  - name: healthCheckEndpoint
+    type: string
+    default: ''
+
+  - name: healthCheckRetries
+    type: number
+    default: 6
+
+  - name: healthCheckDelaySeconds
+    type: number
+    default: 10
+
+  - name: enableAutoRollback
+    type: boolean
+    default: false
+
+  - name: maxBackups
+    type: number
+    default: 2
+
+  - name: enableSnykApiWebDAST
+    type: boolean
+    default: false
+
+  - name: snykApiWebTargetId
+    type: string
+    default: ''
+
+  - name: snykApiWebScanProfile
+    type: string
+    default: 'normal'
+    values:
+      - lightning
+      - normal
+      - safe
+
+  - name: snykApiWebTimeoutMinutes
+    type: number
+    default: 60
+
+  - name: snykApiWebSeverityThreshold
+    type: string
+    default: 'HIGH'
+    values:
+      - LOW
+      - MEDIUM
+      - HIGH
+      - CRITICAL
+
+  - name: snykApiWebFailOnIssues
+    type: boolean
+    default: false
+
+  - name: dependsOn
+    type: string
+    default: 'CI'
+
+  - name: condition
+    type: string
+    default: 'succeeded()'
+
+  - name: preDeploySteps
+    type: stepList
+    default: []
+
+  - name: postDeploySteps
+    type: stepList
+    default: []
+
+  # Sustituir variables del variable group en Web.config (appSettings,
+  # connectionStrings y configSections, por nombre de key). Poner en false si la
+  # app no tiene nada que sustituir: FileTransform falla cuando ninguna variable
+  # coincide ("Changes are already present in the package").
+  - name: transformWebConfig
+    type: boolean
+    default: true
+
+  # Despliegue restringido por IP (ver steps-cd-iis.yml, PASO 2.5)
+  - name: uatMode
+    type: boolean
+    default: false
+
+  - name: createBackup
+    type: boolean
+    default: true
+
+  # Variable group con MaintenanceAllowedIPs. Obligatorio si uatMode es true.
+  - name: variableGroupUAT
+    type: string
+    default: ''
+
+stages:
+  - stage: CD_${{ parameters.environment }}
+    displayName: 'CD — Deploy to ${{ parameters.environment }}'
+    dependsOn: ${{ parameters.dependsOn }}
+    condition: ${{ parameters.condition }}
+    variables:
+      - group: ${{ parameters.variableGroupCD }}
+      - group: ${{ parameters.variableGroupSecrets }}
+      - ${{ if ne(parameters.variableGroupUAT, '') }}:
+        - group: ${{ parameters.variableGroupUAT }}
+    pool:
+      name: ${{ parameters.pool }}
+    jobs:
+      - deployment: Deploy
+        displayName: 'Deploy to ${{ parameters.environment }}'
+        workspace:
+          clean: all
+        environment: ${{ parameters.environment }}
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - template: steps-cd-iis.yml
+                  parameters:
+                    environment: ${{ parameters.environment }}
+                    artifactName: ${{ parameters.artifactName }}
+                    deployServer: ${{ parameters.deployServer }}
+                    backupPath: ${{ parameters.backupPath }}
+                    msdeployPath: ${{ parameters.msdeployPath }}
+                    webDeployConnectionMode: ${{ parameters.webDeployConnectionMode }}
+                    healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
+                    healthCheckRetries: ${{ parameters.healthCheckRetries }}
+                    healthCheckDelaySeconds: ${{ parameters.healthCheckDelaySeconds }}
+                    enableAutoRollback: ${{ parameters.enableAutoRollback }}
+                    maxBackups: ${{ parameters.maxBackups }}
+                    enableSnykApiWebDAST: ${{ parameters.enableSnykApiWebDAST }}
+                    snykApiWebTargetId: ${{ parameters.snykApiWebTargetId }}
+                    snykApiWebScanProfile: ${{ parameters.snykApiWebScanProfile }}
+                    snykApiWebTimeoutMinutes: ${{ parameters.snykApiWebTimeoutMinutes }}
+                    snykApiWebSeverityThreshold: ${{ parameters.snykApiWebSeverityThreshold }}
+                    snykApiWebFailOnIssues: ${{ parameters.snykApiWebFailOnIssues }}
+                    preDeploySteps: ${{ parameters.preDeploySteps }}
+                    postDeploySteps: ${{ parameters.postDeploySteps }}
+                    transformWebConfig: ${{ parameters.transformWebConfig }}
+                    uatMode: ${{ parameters.uatMode }}
+                    createBackup: ${{ parameters.createBackup }}

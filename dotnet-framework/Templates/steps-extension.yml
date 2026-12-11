@@ -1,0 +1,26 @@
+# ==============================================================================
+# PUNTO DE EXTENSIÓN — Inserta los steps que aporta el repo de la aplicación
+# ==============================================================================
+# Los steps se insertan tal cual, salvo los que podrían saltarse los controles
+# del pipeline (cambiar el código fuente, reemplazar artefactos o cargar
+# templates externas). Si aparece uno, la compilación del pipeline falla con
+# un mensaje que indica el punto de extensión y el step rechazado.
+# ==============================================================================
+
+parameters:
+  - name: extensionPoint
+    type: string
+
+  - name: steps
+    type: stepList
+    default: []
+
+steps:
+  - ${{ each step in parameters.steps }}:
+    - ${{ each pair in step }}:
+        ${{ if in(pair.key, 'checkout', 'download', 'publish', 'template', 'getPackage', 'reviewApp') }}:
+          'Step no permitido en ${{ parameters.extensionPoint }}: ${{ pair.key }}': error
+        ${{ elseif and(eq(pair.key, 'task'), or(startsWith(pair.value, 'PublishPipelineArtifact'), startsWith(pair.value, 'DownloadPipelineArtifact'), startsWith(pair.value, 'PublishBuildArtifacts'), startsWith(pair.value, 'DownloadBuildArtifacts'))) }}:
+          'Tarea no permitida en ${{ parameters.extensionPoint }}: ${{ pair.value }}': error
+        ${{ else }}:
+          ${{ pair.key }}: ${{ pair.value }}

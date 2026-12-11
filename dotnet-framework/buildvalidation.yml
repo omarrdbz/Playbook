@@ -1,0 +1,80 @@
+# ==============================================================================
+# BUILD VALIDATION — .NET Framework
+# ==============================================================================
+# Se usa como "Build validation" en la branch policy de main (ver
+# dotnet-framework/examples/azure-pipelines-pr.yml). Mismos gates fijos que el CI.
+# No despliega ni publica artefactos.
+# ==============================================================================
+
+parameters:
+  # --- CI -----------------------------------------------------------------------
+  # 4.7, 4.7.1, 4.7.2, 4.8 o 4.8.1. Debe coincidir con el .csproj.
+  - name: targetFramework
+    type: string
+    values:
+      - '4.7'
+      - '4.7.1'
+      - '4.7.2'
+      - '4.8'
+      - '4.8.1'
+
+  # Solución a compilar (ej. 'Contoso.MiApp.sln')
+  - name: solutionPath
+    type: string
+
+  # Ruta al .csproj web de la app (ej. 'Contoso.MiApp.Web/Contoso.MiApp.Web.csproj')
+  - name: projectPath
+    type: string
+
+  - name: buildConfiguration
+    type: string
+    default: 'Release'
+
+  # Para feeds privados (ver dotnet/nuget.config.example)
+  - name: nugetConfigPath
+    type: string
+    default: ''
+
+  - name: runTests
+    type: boolean
+    default: false
+
+  # --- Seguridad (opcional; los gates de dependencias son fijos) ----------------
+  - name: enableSnykSCA
+    type: boolean
+    default: false
+
+  - name: snykServiceConnection
+    type: string
+    default: 'sc-snyk'
+
+  # --- Puntos de extensión (validados por Templates/steps-extension.yml) --------
+  # Después del restore, antes del build
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
+  # Después de los scans
+  - name: postBuildSteps
+    type: stepList
+    default: []
+
+stages:
+  - template: Templates/stage-buildvalidation-ci.yml
+    parameters:
+      targetFramework: ${{ parameters.targetFramework }}
+      solutionPath: ${{ parameters.solutionPath }}
+      projectPath: ${{ parameters.projectPath }}
+      buildConfiguration: ${{ parameters.buildConfiguration }}
+      nugetConfigPath: ${{ parameters.nugetConfigPath }}
+      runTests: ${{ parameters.runTests }}
+      # Gates fijos: high y critical fallan, moderate y low solo advierten.
+      enableNativeDependencyScan: true
+      nativeDependencySeverityThreshold: 'high'
+      nativeDependencyFailOnIssues: true
+      enableSnykSCA: ${{ parameters.enableSnykSCA }}
+      snykServiceConnection: ${{ parameters.snykServiceConnection }}
+      snykFailOnIssues: true
+      snykFailThreshold: 'high'
+      preBuildSteps: ${{ parameters.preBuildSteps }}
+      additionalValidationSteps: ${{ parameters.postBuildSteps }}

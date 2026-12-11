@@ -66,11 +66,11 @@ parameters:
 
   - name: healthCheckEndpoint
     type: string
-    default: '/'
+    default: ''
 
   - name: healthCheckRetries
     type: number
-    default: 3
+    default: 6
 
 stages:
   - template: Templates/stage-backup-cd.yml

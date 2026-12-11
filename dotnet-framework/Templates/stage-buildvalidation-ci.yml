@@ -1,0 +1,147 @@
+parameters:
+  - name: vmImage
+    type: string
+    default: 'windows-latest'
+
+  # Versión de .NET Framework del proyecto. Se usa para validar el agente
+  # (targeting pack y runtime) y que coincida con el .csproj.
+  - name: targetFramework
+    type: string
+    values:
+      - '4.7'
+      - '4.7.1'
+      - '4.7.2'
+      - '4.8'
+      - '4.8.1'
+
+  - name: solutionPath
+    type: string
+    default: '**/*.sln'
+
+  # .csproj del proyecto web que se publica (ej. 'Contoso.MiApp.Web/Contoso.MiApp.Web.csproj')
+  - name: projectPath
+    type: string
+
+  - name: buildConfiguration
+    type: string
+    default: 'Release'
+
+  # Plataforma de la solución (.sln)
+  - name: buildPlatform
+    type: string
+    default: 'Any CPU'
+
+  - name: vsVersion
+    type: string
+    default: '17.0'
+
+  - name: msbuildArchitecture
+    type: string
+    default: 'x64'
+    values:
+      - x86
+      - x64
+
+  # <auditSources> en nuget.config requiere NuGet 6.12 o mayor
+  - name: nugetVersion
+    type: string
+    default: '6.x'
+
+  - name: nugetConfigPath
+    type: string
+    default: ''
+
+  - name: runTests
+    type: boolean
+    default: false
+
+  - name: testAssemblyPattern
+    type: string
+    default: |
+      **\*test*.dll
+      **\*tests*.dll
+      !**\*TestAdapter.dll
+      !**\obj\**
+      !**\packages\**
+
+  - name: enableSnykSCA
+    type: boolean
+    default: false
+
+  - name: snykServiceConnection
+    type: string
+    default: 'sc-snyk'
+
+  - name: snykFailOnIssues
+    type: boolean
+    default: true
+
+  # Severidad mínima que hace fallar a Snyk (las menores solo se reportan).
+  - name: snykFailThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - medium
+      - high
+      - critical
+
+  - name: enableNativeDependencyScan
+    type: boolean
+    default: false
+
+  - name: nativeDependencySeverityThreshold
+    type: string
+    default: 'high'
+    values:
+      - low
+      - moderate
+      - high
+      - critical
+
+  - name: nativeDependencyFailOnIssues
+    type: boolean
+    default: true
+
+  - name: additionalValidationSteps
+    type: stepList
+    default: []
+
+  - name: preBuildSteps
+    type: stepList
+    default: []
+
+stages:
+  - stage: Build_Validation
+    displayName: 'Build - Validation (.NET Framework ${{ parameters.targetFramework }})'
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    jobs:
+      - job: Validate
+        displayName: 'Build - Validation'
+        steps:
+          - checkout: self
+            clean: true
+
+          - template: steps-buildvalidation-ci.yml
+            parameters:
+              targetFramework: ${{ parameters.targetFramework }}
+              solutionPath: ${{ parameters.solutionPath }}
+              projectPath: ${{ parameters.projectPath }}
+              buildConfiguration: ${{ parameters.buildConfiguration }}
+              buildPlatform: ${{ parameters.buildPlatform }}
+              vsVersion: ${{ parameters.vsVersion }}
+              msbuildArchitecture: ${{ parameters.msbuildArchitecture }}
+              nugetVersion: ${{ parameters.nugetVersion }}
+              nugetConfigPath: ${{ parameters.nugetConfigPath }}
+              runTests: ${{ parameters.runTests }}
+              testAssemblyPattern: ${{ parameters.testAssemblyPattern }}
+              enableSnykSCA: ${{ parameters.enableSnykSCA }}
+              snykServiceConnection: ${{ parameters.snykServiceConnection }}
+              snykFailOnIssues: ${{ parameters.snykFailOnIssues }}
+              snykFailThreshold: ${{ parameters.snykFailThreshold }}
+              enableNativeDependencyScan: ${{ parameters.enableNativeDependencyScan }}
+              nativeDependencySeverityThreshold: ${{ parameters.nativeDependencySeverityThreshold }}
+              nativeDependencyFailOnIssues: ${{ parameters.nativeDependencyFailOnIssues }}
+              additionalValidationSteps: ${{ parameters.additionalValidationSteps }}
+              preBuildSteps: ${{ parameters.preBuildSteps }}

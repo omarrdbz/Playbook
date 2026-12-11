@@ -114,11 +114,11 @@ parameters:
 
   - name: healthCheckEndpoint
     type: string
-    default: '/'
+    default: ''
 
   - name: healthCheckRetries
     type: number
-    default: 3
+    default: 6
 
   - name: enableAutoRollback
     type: boolean
