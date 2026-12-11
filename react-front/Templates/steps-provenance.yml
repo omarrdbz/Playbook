@@ -68,7 +68,7 @@ steps:
       # --- lockfiles del repo (dependencias resueltas) ----------------------------
       $lockNames = @('packages.lock.json', 'packages.config', 'package-lock.json', 'yarn.lock', 'npm-shrinkwrap.json', 'pnpm-lock.yaml')
       $skipDirs  = @('.git', 'node_modules', 'bin', 'obj', 'packages', 'dist', 'build')
-      $sourcesDir = (Resolve-Path -LiteralPath '$(Build.SourcesDirectory)').Path
+      $sourcesDir = (Resolve-Path -LiteralPath $env:BUILD_SOURCESDIRECTORY).Path
       $lockFiles = [System.Collections.Generic.List[object]]::new()
       $pending   = [System.Collections.Generic.Queue[string]]::new()
       $pending.Enqueue($sourcesDir)
@@ -84,11 +84,11 @@ steps:
           }
       }
 
-      $repoUri    = Get-PipelineValue "$(Build.Repository.Uri)"
-      $commit     = Get-PipelineValue "$(Build.SourceVersion)"
-      $branch     = Get-PipelineValue "$(Build.SourceBranch)"
-      $collection = (Get-PipelineValue "$(System.CollectionUri)")
-      $project    = Get-PipelineValue "$(System.TeamProject)"
+      $repoUri    = Get-PipelineValue $env:BUILD_REPOSITORY_URI
+      $commit     = Get-PipelineValue $env:BUILD_SOURCEVERSION
+      $branch     = Get-PipelineValue $env:BUILD_SOURCEBRANCH
+      $collection = Get-PipelineValue $env:SYSTEM_COLLECTIONURI
+      $project    = Get-PipelineValue $env:SYSTEM_TEAMPROJECT
 
       $dependencies = [System.Collections.Generic.List[object]]::new()
       $dependencies.Add([ordered]@{
@@ -96,10 +96,27 @@ steps:
           digest = [ordered]@{ gitCommit = $commit }
       })
 
-      # Repo de templates: alias 'templates' en resources.repositories (ver examples/).
-      $templatesUrl     = Get-PipelineValue "$(resources.repositories.templates.url)"
-      $templatesRef     = Get-PipelineValue "$(resources.repositories.templates.ref)"
-      $templatesVersion = Get-PipelineValue "$(resources.repositories.templates.version)"
+      # Repo de templates: se busca en las variables RESOURCES_REPOSITORIES_<ALIAS>_*
+      # (se leen como variables de entorno: si no existen no rompen el script).
+      # Primero el alias 'templates' (ver examples/); si no, el repo pipeline-templates.
+      $templatesAlias = $null
+      if (Get-PipelineValue $env:RESOURCES_REPOSITORIES_TEMPLATES_VERSION) {
+          $templatesAlias = 'TEMPLATES'
+      }
+      else {
+          $templatesAlias = Get-ChildItem env: |
+              Where-Object { $_.Name -match '^RESOURCES_REPOSITORIES_(.+)_URL$' -and $_.Value -match 'pipeline-templates' } |
+              ForEach-Object { $_.Name -replace '^RESOURCES_REPOSITORIES_(.+)_URL$', '$1' } |
+              Select-Object -First 1
+      }
+      $templatesUrl     = $null
+      $templatesRef     = $null
+      $templatesVersion = $null
+      if ($templatesAlias) {
+          $templatesUrl     = Get-PipelineValue ([Environment]::GetEnvironmentVariable("RESOURCES_REPOSITORIES_${templatesAlias}_URL"))
+          $templatesRef     = Get-PipelineValue ([Environment]::GetEnvironmentVariable("RESOURCES_REPOSITORIES_${templatesAlias}_REF"))
+          $templatesVersion = Get-PipelineValue ([Environment]::GetEnvironmentVariable("RESOURCES_REPOSITORIES_${templatesAlias}_VERSION"))
+      }
       if ($templatesVersion) {
           $dependencies.Add([ordered]@{
               uri    = "git+$templatesUrl@$templatesRef"
@@ -107,7 +124,7 @@ steps:
           })
       }
       else {
-          Write-Host "##vso[task.logissue type=warning]No se encontró el repo de templates con alias 'templates'; la procedencia no incluye su commit."
+          Write-Host "##vso[task.logissue type=warning]No se encontró el commit del repo de templates (variables RESOURCES_REPOSITORIES_*); la procedencia no lo incluye."
       }
 
       foreach ($lock in ($lockFiles | Sort-Object FullName)) {
@@ -122,20 +139,20 @@ steps:
       # --- plataforma y ejecución -------------------------------------------------
       # Las imágenes de Microsoft definen ImageOS y sus agentes se llaman
       # "Azure Pipelines N" o "Hosted Agent".
-      $msHosted  = [bool]$env:ImageOS -or ("$(Agent.Name)" -match '^(Azure Pipelines|Hosted Agent)')
+      $msHosted  = [bool]$env:ImageOS -or ("$env:AGENT_NAME" -match '^(Azure Pipelines|Hosted Agent)')
       $agentKind = if ($msHosted) { 'microsoft-hosted' } else { 'self-hosted' }
-      $buildUrl   = "$collection$([Uri]::EscapeDataString($project))/_build/results?buildId=$(Build.BuildId)"
+      $buildUrl   = "$collection$([Uri]::EscapeDataString($project))/_build/results?buildId=$env:BUILD_BUILDID"
 
-      $startedOn = Get-PipelineValue "$(System.PipelineStartTime)"
+      $startedOn = Get-PipelineValue $env:SYSTEM_PIPELINESTARTTIME
       if ($startedOn) {
           try { $startedOn = ([DateTimeOffset]::Parse($startedOn, [Globalization.CultureInfo]::InvariantCulture)).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ') }
           catch { $startedOn = $null }
       }
 
       $internal = [ordered]@{
-          buildReason = "$(Build.Reason)"
-          agentName   = "$(Agent.Name)"
-          agentOS     = "$(Agent.OS)"
+          buildReason = $env:BUILD_REASON
+          agentName   = $env:AGENT_NAME
+          agentOS     = $env:AGENT_OS
       }
       if ($env:ImageOS)      { $internal.imageOS      = $env:ImageOS }
       if ($env:ImageVersion) { $internal.imageVersion = $env:ImageVersion }
@@ -156,8 +173,8 @@ steps:
                   externalParameters = [ordered]@{
                       repository   = $repoUri
                       ref          = $branch
-                      pipeline     = "$(System.DefinitionName)"
-                      pipelineId   = "$(System.DefinitionId)"
+                      pipeline     = $env:SYSTEM_DEFINITIONNAME
+                      pipelineId   = $env:SYSTEM_DEFINITIONID
                       artifactName = '${{ parameters.artifactName }}'
                       technology   = '${{ parameters.technology }}'
                       templatesRef = $templatesRef
