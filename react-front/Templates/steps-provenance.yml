@@ -38,6 +38,44 @@ steps:
           return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
       }
 
+      # ConvertTo-Json de Windows PowerShell indenta de más: se genera compacto y se
+      # reindenta con 2 espacios.
+      function Format-Json([string]$json) {
+          $sb = [System.Text.StringBuilder]::new()
+          $level = 0; $inString = $false; $escaped = $false
+          for ($i = 0; $i -lt $json.Length; $i++) {
+              $c = $json[$i]
+              if ($inString) {
+                  [void]$sb.Append($c)
+                  if ($escaped) { $escaped = $false }
+                  elseif ($c -eq '\') { $escaped = $true }
+                  elseif ($c -eq '"') { $inString = $false }
+                  continue
+              }
+              switch ($c) {
+                  '"' { $inString = $true; [void]$sb.Append($c) }
+                  { $_ -eq '{' -or $_ -eq '[' } {
+                      $next = if ($i + 1 -lt $json.Length) { $json[$i + 1] } else { '' }
+                      if (($c -eq '{' -and $next -eq '}') -or ($c -eq '[' -and $next -eq ']')) {
+                          [void]$sb.Append($c).Append($next); $i++
+                      }
+                      else {
+                          $level++
+                          [void]$sb.Append($c).Append("`n").Append('  ' * $level)
+                      }
+                  }
+                  { $_ -eq '}' -or $_ -eq ']' } {
+                      $level--
+                      [void]$sb.Append("`n").Append('  ' * $level).Append($c)
+                  }
+                  ',' { [void]$sb.Append(",`n").Append('  ' * $level) }
+                  ':' { [void]$sb.Append(': ') }
+                  default { if (-not [char]::IsWhiteSpace($c)) { [void]$sb.Append($c) } }
+              }
+          }
+          return $sb.ToString()
+      }
+
       # Una variable de Azure DevOps que no existe queda como el texto literal $(Nombre).
       function Get-PipelineValue([string]$value) {
           if ([string]::IsNullOrWhiteSpace($value) -or $value -match '^\$\(.+\)$') { return $null }
@@ -161,7 +199,7 @@ steps:
       }
 
       $provenancePath = Join-Path $outputPath $outputFile
-      $json = $statement | ConvertTo-Json -Depth 10
+      $json = Format-Json ($statement | ConvertTo-Json -Depth 10 -Compress)
       [System.IO.File]::WriteAllText($provenancePath, $json, [System.Text.UTF8Encoding]::new($false))
 
       Write-Host "Procedencia SLSA generada: $provenancePath"
