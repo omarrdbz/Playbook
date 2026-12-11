@@ -4,6 +4,7 @@
 # Calcula el SHA256 de cada archivo del artefacto (artifact-files.sha256) y un
 # hash global, que es el SHA256 de ese manifiesto. Genera build-metadata.json y
 # publica ambos como un artefacto aparte, para que no se desplieguen en IIS.
+# En ese mismo artefacto va provenance.intoto.json (ver steps-provenance.yml).
 # El CD los valida con steps-artifact-integrity-cd.yml antes de desplegar.
 #
 # Debe ir después de cualquier paso que modifique el artefacto y justo antes de
@@ -81,6 +82,14 @@ steps:
       Write-Host "Metadata generado:"
       Get-Content -LiteralPath $metadataPath
     displayName: '🔏 Generar metadata y hash del artefacto'
+
+  # Procedencia SLSA nivel 1 (in-toto), en el mismo artefacto de metadata.
+  - template: steps-provenance.yml
+    parameters:
+      artifactName: ${{ parameters.artifactName }}
+      artifactPath: ${{ parameters.artifactPath }}
+      outputPath: '$(Build.ArtifactStagingDirectory)/metadata'
+      technology: ${{ parameters.technology }}
 
   - publish: '$(Build.ArtifactStagingDirectory)/metadata'
     artifact: '${{ parameters.artifactName }}-metadata-$(Build.BuildNumber)-$(Build.SourceBranchName)'

@@ -120,6 +120,23 @@ SQL tiene `preBuildSteps`, `postBuildSteps` y `postDeploySteps`, pero no `preDep
 
 `Templates/steps-extension.yml` rechaza en compilación los steps `checkout`, `download`, `publish`, `template`, `getPackage` y las tareas de publicar o descargar artefactos, porque podrían cambiar el código o el artefacto por fuera de los controles.
 
+## Procedencia SLSA (nivel 1)
+
+Cada artefacto lleva `provenance.intoto.json`: una atestación [in-toto v1](https://github.com/in-toto/attestation/blob/main/spec/v1/statement.md) con predicado de [procedencia SLSA v1](https://slsa.dev/spec/v1.0/provenance), generada por `Templates/steps-provenance.yml`.
+
+| Campo | Contenido |
+|---|---|
+| `subject` | Cada archivo del artefacto con su SHA256. |
+| `buildDefinition` | Stack (`buildType`), repo, rama, pipeline y dependencias resueltas: commit del código, commit y tag de las templates, y hash de los lockfiles (`packages.lock.json`, `packages.config`, `package-lock.json`, `yarn.lock`…). |
+| `runDetails` | Organización de Azure DevOps y tipo de agente (Microsoft-hosted o self-hosted), versión del agente, link al build y fechas. |
+
+Dónde queda:
+
+- Apps (.NET, .NET Framework, API y front): en el artefacto `<artifactName>-metadata-<BuildNumber>-<rama>`, junto a `build-metadata.json`. No se despliega en IIS.
+- SQL: dentro del artefacto del DACPAC y del paquete de despliegue.
+
+La atestación no va firmada, así que cubre el nivel 1 de SLSA. `build-metadata.json` y la verificación de hash del CD no cambian. El commit de las templates se toma del repositorio con alias `templates` en `resources.repositories`, como en los ejemplos; con otro alias queda fuera y el build muestra un warning.
+
 ## Required template en prod
 
 En cada environment de prod de Azure DevOps: **Approvals and checks → Required template**, con el repositorio `DevOps/pipeline-templates`, el ref `refs/tags/v1.0.0` (o el tag vigente) y estas rutas. El check acepta varias; basta con que el pipeline extienda de una.

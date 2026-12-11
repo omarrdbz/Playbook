@@ -90,6 +90,16 @@ steps:
       steps: ${{ parameters.prePublishSteps }}
 
   # ==============================================================================
+  # SECCION 6.5: PROCEDENCIA SLSA (in-toto)
+  # ==============================================================================
+  - template: steps-provenance.yml
+    parameters:
+      artifactName: ${{ parameters.artifactName }}
+      artifactPath: '${{ parameters.dacpacOutputDirectory }}'
+      outputPath: '${{ parameters.dacpacOutputDirectory }}'
+      technology: 'sql-dacpac'
+
+  # ==============================================================================
   # SECCION 7: PUBLICAR DACPAC
   # ==============================================================================
   - publish: '${{ parameters.dacpacOutputDirectory }}'

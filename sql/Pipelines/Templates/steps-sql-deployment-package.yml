@@ -388,6 +388,16 @@ steps:
     - ${{ step }}
 
   # ==============================================================================
+  # SECCION 8.5: PROCEDENCIA SLSA (in-toto)
+  # ==============================================================================
+  - template: steps-provenance.yml
+    parameters:
+      artifactName: ${{ parameters.artifactName }}
+      artifactPath: '$(Build.ArtifactStagingDirectory)\deployment'
+      outputPath: '$(Build.ArtifactStagingDirectory)\deployment'
+      technology: 'sql-deployment-package'
+
+  # ==============================================================================
   # SECCION 9: PUBLICAR ARTEFACTOS
   # ==============================================================================
   - publish: '$(Build.ArtifactStagingDirectory)\deployment'
