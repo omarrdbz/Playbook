@@ -117,6 +117,29 @@ steps:
           $templatesRef     = Get-PipelineValue ([Environment]::GetEnvironmentVariable("RESOURCES_REPOSITORIES_${templatesAlias}_REF"))
           $templatesVersion = Get-PipelineValue ([Environment]::GetEnvironmentVariable("RESOURCES_REPOSITORIES_${templatesAlias}_VERSION"))
       }
+      # Si el agente no expone esas variables, se consulta la ejecución en la API de
+      # Pipelines (Runs - Get), que lista los repositorios usados con su ref y commit.
+      if (-not $templatesVersion -and $env:SYSTEM_ACCESSTOKEN) {
+          try {
+              $runUrl = "$collection$([Uri]::EscapeDataString($project))/_apis/pipelines/$env:SYSTEM_DEFINITIONID/runs/$($env:BUILD_BUILDID)?api-version=7.1"
+              $run = Invoke-RestMethod -Uri $runUrl -Headers @{ Authorization = "Bearer $env:SYSTEM_ACCESSTOKEN" } -TimeoutSec 30
+              $repos = @($run.resources.repositories.PSObject.Properties | Where-Object { $_.Name -ne 'self' })
+              $entry = $repos | Where-Object { $_.Name -eq 'templates' } | Select-Object -First 1
+              if (-not $entry) {
+                  $entry = $repos | Where-Object { "$($_.Value.repository.fullName)" -match 'pipeline-templates' } | Select-Object -First 1
+              }
+              if ($entry) {
+                  $fullName         = "$($entry.Value.repository.fullName)"
+                  $templatesUrl     = if ($fullName -match '/') { "$collection$($fullName.Split('/')[0])/_git/$($fullName.Split('/', 2)[1])" } else { $fullName }
+                  $templatesRef     = Get-PipelineValue "$($entry.Value.refName)"
+                  $templatesVersion = Get-PipelineValue "$($entry.Value.version)"
+              }
+          }
+          catch {
+              Write-Host "No se pudo consultar la ejecución en la API de Pipelines: $($_.Exception.Message)"
+          }
+      }
+
       if ($templatesVersion) {
           $dependencies.Add([ordered]@{
               uri    = "git+$templatesUrl@$templatesRef"
@@ -124,7 +147,7 @@ steps:
           })
       }
       else {
-          Write-Host "##vso[task.logissue type=warning]No se encontró el commit del repo de templates (variables RESOURCES_REPOSITORIES_*); la procedencia no lo incluye."
+          Write-Host "##vso[task.logissue type=warning]No se encontró el commit del repo de templates (ni en variables ni en la API de Pipelines); la procedencia no lo incluye."
       }
 
       foreach ($lock in ($lockFiles | Sort-Object FullName)) {
@@ -201,3 +224,5 @@ steps:
       Write-Host "  Dependencias: $($dependencies.Count) (código, templates y lockfiles)"
       Write-Host "  Builder:      ${collection}#$agentKind"
     displayName: '🧾 Generar procedencia SLSA (in-toto)'
+    env:
+      SYSTEM_ACCESSTOKEN: $(System.AccessToken)

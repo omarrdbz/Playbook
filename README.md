@@ -135,7 +135,7 @@ Dónde queda:
 - Apps (.NET, .NET Framework, API y front): en el artefacto `<artifactName>-metadata-<BuildNumber>-<rama>`, junto a `build-metadata.json`. No se despliega en IIS.
 - SQL: dentro del artefacto del DACPAC y del paquete de despliegue.
 
-La atestación no va firmada, así que cubre el nivel 1 de SLSA. `build-metadata.json` y la verificación de hash del CD no cambian. El commit de las templates se toma de las variables `RESOURCES_REPOSITORIES_<alias>_*` (alias `templates` o el repo `pipeline-templates`); si no están disponibles, la procedencia no lo incluye y el build muestra un warning, sin fallar.
+La atestación no va firmada, así que cubre el nivel 1 de SLSA. `build-metadata.json` y la verificación de hash del CD no cambian. El commit de las templates se toma de las variables `RESOURCES_REPOSITORIES_<alias>_*` o, si el agente no las expone, de la API de Pipelines con `System.AccessToken` (alias `templates` o el repo `pipeline-templates`); si no se obtiene, la procedencia no lo incluye y el build muestra un warning, sin fallar.
 
 ## Required template en prod
 
