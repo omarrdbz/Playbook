@@ -31,7 +31,7 @@ COLUMNS = {
     "02_projects": "project_id project description state visibility last_update_utc",
     "03_groups": "group_id descriptor name principal_name description origin origin_id domain scope project_id project classification requires_ms_graph",
     "04_memberships": "member_descriptor member_id member_kind member_name group_descriptor group_id group membership depth path resolution requires_ms_graph",
-    "05_project_access": "user_id descriptor name email project_id project group_descriptor group role license license_assignment assignment_source membership project_inheritance last_org_access_utc evidence resolution requires_ms_graph path",
+    "05_project_access": "user_id descriptor name email project_id project group_descriptor group role license license_assignment assignment_source membership project_inheritance last_org_access_utc evidence resolution requires_ms_graph path source_resolution normalized_role matched_group_descriptor project_resolution",
     "06_group_rules": "rule_id group_descriptor group license account_license msdn_license licensing_source project_id project role role_name status last_executed_utc requires_ms_graph",
     "07_service_identities": "identity_id descriptor name principal_name email kind origin origin_id application_id domain meta_type ado_status license license_assignment last_org_access_utc project_ids rule_ids",
     "08_permissions": "category namespace_id namespace resource_token acl_descriptor descriptor subject_name action action_display bit priority explicit inherited effective_reported inherit_permissions allow deny inherited_allow inherited_deny effective_allow effective_deny",
@@ -53,6 +53,7 @@ class Report:
         self.count = Counter()
         self.files = {}
         self.errors = 0
+        self.failures = defaultdict(set)
         for name, fields in COLUMNS.items():
             f = stack.enter_context((folder / (name + ".csv")).open("x", encoding="utf-8-sig", newline=""))
             writer = csv.writer(f)
@@ -68,6 +69,7 @@ class Report:
 
     def gap(self, source, reason, ref=""):
         self.errors += 1
+        self.failures[source].add(ref)
         self.row(9, "cobertura_parcial", "consulta_incompleta", source, ref, reason)
         if self.errors <= 10:
             logging.warning("%s: %s", source, reason)
@@ -315,7 +317,7 @@ def export_people(api, people, projects, days):
         lic = license_data(level)
         assignment = level.get("assignmentSource")
         last = iso(ent.get("lastAccessedDate"))
-        p.update(id=uid, license=lic[0], assignment=assignment, last=last, has_project=False)
+        p.update(id=uid, license=lic[0], assignment=assignment, last=last)
         principal, origin_id = p.get("principalName"), p.get("originId")
         status = level.get("status")
         ids = [r["id"] for r in ent.get("groupAssignments") or [] if r.get("id")]
@@ -337,24 +339,7 @@ def export_people(api, people, projects, days):
             report.review("inactividad", key, last, f"{inactive} días completos sin acceso a la organización")
         if status in ("pending", "pendingDisabled"):
             report.review("pendiente_activacion", key, status)
-        for item in ent.get("projectEntitlements") or []:
-            proj, role = item.get("projectRef") or {}, item.get("group") or {}
-            pid = (proj.get("id") or "").lower()
-            project = proj.get("name") or projects.get(pid)
-            source = item.get("assignmentSource")
-            inherited = item.get("projectPermissionInherited")
-            p["has_project"] |= bool(pid or project)
-            known = source not in (None, "", "none", "unknown") or inherited == "notInherited"
-            resolution = "reportado_sin_ruta" if known else "origen_desconocido"
-            report.row(5, uid, d, name, email, pid, project, "", role.get("displayName"), role.get("groupType"),
-                       lic[0], assignment, source, "no_determinada", inherited, last, "entitlement",
-                       resolution, "", "")
-            if not known or not pid:
-                report.review("acceso_por_aclarar", key, pid or project, "Origen o proyecto sin identificar")
-            if inherited == "notInherited":
-                report.review("asignacion_no_heredada", key, pid, "ProjectEntitlement: notInherited")
-            if role.get("groupType") == "projectAdministrator":
-                report.review("rol_administrativo", key, pid, "projectAdministrator")
+
 
 
 def get_edges(api, groups, people):
@@ -383,9 +368,130 @@ def get_edges(api, groups, people):
     return parents
 
 
+# El tipo del entitlement es la clave de rol. Nunca se compara su etiqueta libre.
+PROJECT_ROLES = {
+    "projectReader": "Readers",
+    "projectContributor": "Contributors",
+    "projectAdministrator": "Project Administrators",
+}
+PROJECT_PRIORITY = (
+    "proyecto_sin_identificar", "asignacion_sin_ruta", "cobertura_insuficiente",
+    "conciliar_entra", "conciliado", "asignacion_no_heredada", "ruta_visible",
+)
+
+
+def role_index(groups):
+    """Solo grupos VSTS de ámbito de proyecto con nombre estándar único."""
+    names = {name.casefold(): role for role, name in PROJECT_ROLES.items()}
+    candidates = defaultdict(list)
+    for d, g in groups.items():
+        role = names.get((g.get("displayName") or "").strip().casefold())
+        if role and g["project_id"] and (g.get("origin") or "").lower() == "vsts":
+            candidates[g["project_id"], role].append(d)
+    return candidates
+
+
+def incomplete_groups(report, parents):
+    # Una consulta fallida en un subgrupo también limita la visibilidad de sus superiores.
+    pending = list(report.failures["Membresías"])
+    affected = set()
+    while pending:
+        d = pending.pop()
+        if d not in affected:
+            affected.add(d)
+            pending.extend(parents.get(d, ()))
+    return affected
+
+
+def reconcile_access(report, key, user, projects, candidates, affected, paths):
+    """Compara las dos fuentes para una cuenta. Las evidencias conservan sus propias rutas."""
+    entitlements = (user.get("ent") or {}).get("projectEntitlements") or []
+    routes = defaultdict(list)
+    for row in paths:
+        routes[row["group_descriptor"]].append(row)
+    assignments, findings = [], set()
+    for item in entitlements:
+        proj, role = item.get("projectRef") or {}, item.get("group") or {}
+        pid = (proj.get("id") or "").lower()
+        project = proj.get("name") or projects.get(pid)
+        source, inherited = item.get("assignmentSource"), item.get("projectPermissionInherited")
+        tag, label = role.get("groupType"), role.get("displayName")
+        known = source not in (None, "", "none", "unknown") or inherited == "notInherited"
+        row = dict(project_id=pid, project=project, group=label, role=tag,
+                   assignment_source=source, membership="no_determinada", project_inheritance=inherited,
+                   evidence="entitlement", normalized_role=tag if tag in PROJECT_ROLES else "",
+                   source_resolution="reportado_sin_ruta" if known else "origen_desconocido")
+        assignments.append(row)
+        possible = candidates.get((pid, tag), [])
+        target = possible[0] if len(possible) == 1 else None
+        compatible = routes.get(target, [])
+        reason = tag if tag in PROJECT_ROLES else f"{tag or 'Rol sin tipo'} ({label or 'sin nombre'})"
+        if not pid:
+            status = "proyecto_sin_identificar"
+            findings.add((status, project or "", f"{reason} · Falta projectRef.id"))
+        elif compatible and not report.failures["Grupos"]:
+            row["matched_group_descriptor"] = target
+            only_entra = all(p["requires_ms_graph"] for p in compatible)
+            status = "conciliar_entra" if only_entra else "conciliado"
+            row["requires_ms_graph"] = only_entra
+            for path in compatible:
+                path["matched_group_descriptor"] = target
+                if not path["requires_ms_graph"]:
+                    path["resolution"] = "conciliado"
+            if only_entra:
+                findings.add(("conciliar_acceso_entra", pid, reason + " · Confirmar en Microsoft Graph"))
+        elif inherited == "notInherited":
+            status = "asignacion_no_heredada"
+        elif (not user.get("descriptor") or report.failures["Grupos"] or
+              key in report.failures["Rutas"] or any(d in affected for d in possible)):
+            status = "cobertura_insuficiente"
+        else:
+            status = "asignacion_sin_ruta"
+            if tag not in PROJECT_ROLES:
+                why = "Rol sin equivalencia automática"
+            elif len(possible) > 1:
+                why = "Hay varios grupos candidatos"
+            elif not target:
+                why = "Grupo estándar no identificado en el proyecto"
+            else:
+                why = "Sin ruta visible al grupo esperado"
+            findings.add((status, pid, f"{reason} · {why}"))
+        row["resolution"] = status
+        if tag == "projectAdministrator":
+            findings.add(("rol_administrativo", pid, tag))
+
+    for code, related, detail in sorted(findings):
+        report.review(code, key, related, detail)
+
+    # Una coincidencia en otro rol del mismo proyecto nunca oculta una excepción.
+    states = defaultdict(set)
+    for row in assignments + paths:
+        pid = row["project_id"]
+        if not (row["evidence"] == "membresia" and row.get("matched_group_descriptor")):
+            states[pid].add(row["resolution"])
+        if report.failures["Licencias y proyectos"] or key in report.failures["Rutas"] or report.failures["Grupos"]:
+            states[pid].add("cobertura_insuficiente")
+    summary = {pid: next(s for s in PROJECT_PRIORITY if s in seen) for pid, seen in states.items()}
+    for row in assignments + paths:
+        row.update(user_id=user["id"], descriptor=user.get("descriptor"), name=user.get("displayName"),
+                   email=user.get("mailAddress"), license=user["license"], license_assignment=user["assignment"],
+                   last_org_access_utc=user["last"], project_resolution=summary[row["project_id"]])
+        report.row(5, *(row.get(k, "") for k in COLUMNS["05_project_access"].split()))
+    lic = (user["license"] or "").strip().lower()
+    if lic not in ("", "none") and not paths and not any(r["project_id"] or r["project"] for r in assignments):
+        report.review("licencia_sin_proyecto_visible", key, user["license"],
+                      "Validar visibilidad, grupos de Entra y cobertura antes de decidir")
+
+
 def export_paths(report, parents, groups, people, projects):
-    # Recorre hacia arriba sin recursión. Cada camino conserva sus propios ancestros.
-    for member, direct in parents.items():
+    candidates = role_index(groups)
+    normalized = {ds[0]: tag for (_, tag), ds in candidates.items() if len(ds) == 1}
+    affected = incomplete_groups(report, parents)
+    # Incluye usuarios sin ninguna ruta Graph. Solo se retienen las rutas del sujeto actual.
+    subjects = dict.fromkeys(parents)
+    subjects.update(dict.fromkeys(people))
+    for member in subjects:
+        paths = []
         obj = groups.get(member) or people.get(member) or {}
         kind = "group" if member in groups else obj.get("kind", "unknown")
         stack = [((member,), kind == "group" and aad(obj))]
@@ -418,21 +524,18 @@ def export_paths(report, parents, groups, people, projects):
                     if (group or "").casefold() in ADMINS and g.get("origin") == "vsts":
                         report.review("membresia_administrativa_probable", member, target, proof)
                     if pid:
-                        obj["has_project"] = True
-                        report.row(5, obj["id"], member, name, obj.get("mailAddress"), pid, projects.get(pid),
-                                   target, group, "", obj["license"], obj["assignment"], "graph", mode,
-                                   "", obj["last"], "membresia", resolution, check, proof)
+                        paths.append(dict(project_id=pid, project=projects.get(pid), group_descriptor=target,
+                                          group=group, assignment_source="graph", membership=mode,
+                                          evidence="membresia", resolution=resolution, requires_ms_graph=check,
+                                          path=proof, source_resolution=resolution, normalized_role=normalized.get(target)))
                 if not cycle and target in parents and kind != "unknown":
                     stack.append((route, check))
             expanded += 1
             if expanded >= 50000 and stack:
                 report.gap("Rutas", "Límite de 50000 expansiones por sujeto", member)
                 break
-    for key, p in people.items():
-        lic = (p["license"] or "").strip().lower()
-        if p["kind"] == "user" and lic not in ("", "none") and not p["has_project"]:
-            report.review("licencia_sin_proyecto_visible", key, p["license"],
-                          "Validar visibilidad, grupos de Entra y cobertura antes de decidir")
+        if kind == "user":
+            reconcile_access(report, member, obj, projects, candidates, affected, paths)
 
 
 # Identificadores publicados por Microsoft. Las acciones y sus bits se leen en cada ejecución.
@@ -663,11 +766,25 @@ const labels={name:'Nombre',project:'Proyecto',project_id:'Proyecto',user_id:'ID
 const title=k=>labels[k]||k.replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
 const textMap={active:'Activo',pending:'Pendiente',pendingDisabled:'Pendiente deshabilitado',disabled:'Deshabilitado',deleted:'Eliminado',expired:'Vencido',True:'Sí',False:'No',wellFormed:'Creado',private:'Privado',public:'Público',groupRule:'Regla de grupo',unknown:'Desconocido',user:'Usuario',group:'Grupo',entra:'Microsoft Entra',organizacion:'Organización',directa:'Directa',indirecta:'Indirecta',entitlement:'Asignación',membresia:'Membresía',no_determinada:'Sin determinar',conciliar_entra:'Conciliar en Entra',ruta_visible:'Ruta visible',sin_acl_visibles:'Sin ACL visibles',membresia_administrativa_probable:'Posible membresía administrativa',licencia_sin_proyecto_visible:'Licencia sin proyecto visible',pendiente_activacion:'Activación pendiente',membresia_directa:'Membresía directa',consulta_incompleta:'Consulta incompleta',cobertura_parcial:'Cobertura parcial',candidato_a_revision:'Candidato a revisión',rol_administrativo:'Rol administrativo',inactividad:'Inactividad',origen_desconocido:'Origen desconocido',no_consultado:'Sin consultar',reportado_sin_ruta:'Reportado sin ruta',service_principal:'Service Principal',build_service:'Build Service',service:'Servicio',probable_service:'Servicio probable'};
 const display=v=>Object.hasOwn(textMap,v)?textMap[v]:String(v).replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
-const enums='ado_status entra_status classification scope state visibility kind member_kind membership requires_ms_graph resolution status priority category code evidence license_assignment assignment_source'.split(' ');
+Object.assign(labels,{normalized_role:'Rol estándar',project_resolution:'Estado por proyecto'});
+Object.assign(textMap,{conciliado:'Conciliado',asignacion_sin_ruta:'Asignación sin ruta',
+ asignacion_no_heredada:'Asignación no heredada',proyecto_sin_identificar:'Proyecto sin identificar',
+ cobertura_insuficiente:'Cobertura insuficiente',conciliar_acceso_entra:'Confirmar acceso en Entra',
+ projectReader:'Readers',projectContributor:'Contributors',projectAdministrator:'Project Administrators'});
+const reasons={
+ conciliado:'La asignación coincide con una ruta visible de la misma cuenta, proyecto y rol.',
+ ruta_visible:'Existe una ruta de membresía observada en Azure DevOps Graph.',
+ conciliar_entra:'La ruta pasa por Entra. Falta confirmar la membresía interna en Microsoft Graph.',
+ asignacion_no_heredada:'Azure DevOps la reporta como no heredada. No se presupone una ruta de grupo.',
+ asignacion_sin_ruta:'Hay una asignación sin una ruta compatible identificada. Consulta el motivo en Hallazgos.',
+ proyecto_sin_identificar:'Falta el ID del proyecto. El nombre por sí solo no permite conciliarlo.',
+ cobertura_insuficiente:'Faltan datos para verificar la relación. Revisa la cobertura y los identificadores.'
+};
+const enums='ado_status entra_status classification scope state visibility kind member_kind membership requires_ms_graph resolution project_resolution normalized_role status priority category code evidence license_assignment assignment_source'.split(' ');
 const nice=(k,v)=>v==null||v===''?'Sin dato':enums.includes(k)?display(v):k.endsWith('_utc')?v.slice(0,10):String(v);
 const dates=v=>v?new Date(v).toLocaleString('es-MX',{timeZone:'UTC',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})+' UTC':'—';
 const key=r=>r.descriptor||'id:'+r.user_id;
-const projectKey=r=>r.project_id||(r.project?'nombre:'+r.project:'');
+const projectKey=r=>r.project_id||(r.member_descriptor?groups.get(r.group_descriptor)?.project_id:'')||(r.project?'nombre:'+r.project:'');
 const distinct=(rows,fn)=>new Set(rows.map(fn).filter(Boolean)).size;
 const people=new Map(), groups=new Map(), projects=new Map(), identities=new Map(), review=new Map();
 function index(map,k,v){if(!map.has(k))map.set(k,[]);map.get(k).push(v)}
@@ -730,7 +847,7 @@ function home(){
  const counts=bands.map(b=>users.filter(r=>r._activity===b).length);
  const bars=bands.map((b,i)=>`<button class="bar" ${jump(1,{_activity:b})}><span>${b}</span><span class="track"><i style="width:${100*counts[i]/Math.max(...counts,1)}%;background:${i===bands.length-1?'#9aaac0':i===bands.length-2?'#e47c54':'#4275db'}"></i></span><b>${fmt(counts[i])}</b></button>`).join('');
  const items=revTypes.map((name,i)=>`<button class="spread review" ${jump(1,{_review:name})}><span class="flex"><span class="ico ${['orange','blue','violet','green'][i]}">${icon([16,1,4,6][i],17)}</span><strong>${['Sin acceso por más de '+meta.days+' días','Pendientes de activación','Con licencia y sin proyecto visible','Con rol o membresía administrativa probable'][i]}</strong></span><span class="flex"><span class="num">${fmt(users.filter(r=>matchReview(r,name)).length)}</span>${icon(9,16)}</span></button>`).join('');
- main.innerHTML=`<div class="spread title"><div><h1>Resumen general</h1><p>Inventario de accesos de la organización</p></div><button class="btn primary" ${jump(8)}>Revisar por proyecto ${icon(10,17)}</button></div>
+ main.innerHTML=`<div class="spread title"><div><h1>Resumen general</h1><p>Inventario de accesos de la organización</p></div><button class="btn primary" ${jump(81)}>Revisar por proyecto ${icon(10,17)}</button></div>
  ${gaps?`<button class="notice" ${jump(7,{classification:'cobertura_parcial'})}>${icon(7)} Cobertura parcial · ${fmt(gaps)} incidencias de extracción. Revisar consultas ${icon(10)}</button>`:''}
  <div class="kpis">${kpi(1,users.length,'blue','Usuarios')}${kpi(2,data[2].length,'green','Proyectos')}${kpi(3,data[3].length,'violet','Grupos')}${kpi(5,data[7].length,'orange','Servicios')}</div>
  <div class="charts"><section class="panel chart"><div class="spread"><h2>Distribución de licencias</h2><button class="link" ${jump(4)} aria-label="Ver licencias">${icon(10)}</button></div><p class="sub">Por tipo de licencia de usuario</p>
@@ -749,11 +866,11 @@ const views={
  5:[5,7,'Identidades de servicio','Las identidades administradas requieren confirmación en Microsoft Entra ID.','name kind origin application_id license last_org_access_utc','kind origin'],
  6:[6,8,'Permisos','Cada fila corresponde a una acción y una entrada de ACL. Solo se muestran los efectivos reportados.','subject_name category action explicit inherited effective_reported resource_token','category priority action explicit inherited effective_reported'],
  7:[7,9,'Hallazgos','Candidatos a revisión e incidencias de cobertura. Verifica la evidencia antes de tomar decisiones.','code subject related detail classification','classification code'],
- 8:[8,5,'Certificación por proyecto','Cada fila conserva una evidencia. El último acceso corresponde a la organización.','name project group membership license resolution last_org_access_utc','project_id membership evidence resolution'],
- 81:[8,5,'Certificación por proyecto','Una fila por usuario y proyecto. Selecciona la fila para consultar sus evidencias.','name project _routes license last_org_access_utc _admin','project_id license _admin']
+ 8:[8,5,'Certificación por proyecto','Una fila por evidencia. La fecha corresponde al acceso a la organización.','name project group evidence resolution membership license last_org_access_utc','project_id normalized_role evidence resolution membership'],
+ 81:[8,5,'Certificación por proyecto','Una fila por cuenta y proyecto. Selecciona la cuenta para comparar asignaciones y rutas.','name project project_resolution _routes _admin license last_org_access_utc','project_id project_resolution license _admin']
 };
 labels._admin='Posible administración';
-const tabs={3:[[3,'Grupos'],[31,'Membresías']],4:[[4,'Asignaciones'],[41,'Reglas de grupo']],8:[[8,'Evidencias'],[81,'Usuarios por proyecto']]};
+const tabs={3:[[3,'Grupos'],[31,'Membresías']],4:[[4,'Asignaciones'],[41,'Reglas de grupo']],8:[[81,'Usuarios por proyecto'],[8,'Evidencias']]};
 const named=id=>identities.get(id)?.[1]?.name||projects.get(id)?.project||id;
 const value=(r,k)=>k==='_target'?r.group_descriptor:k==='_from'?r.member_descriptor:k==='_user'?key(r):k==='_owner'?r.descriptor:k==='project_id'?projectKey(r):r[k];
 function show(k,v){
@@ -767,7 +884,7 @@ function consolidate(){
  const result=new Map();
  for(const r of data[5]){
    const id=JSON.stringify([key(r),projectKey(r)]);
-   if(!result.has(id))result.set(id,{user_id:r.user_id,descriptor:r.descriptor,name:r.name,email:r.email,project_id:r.project_id,project:r.project,license:r.license,last_org_access_utc:r.last_org_access_utc,_routes:0,_admin:'Sin indicio'});
+   if(!result.has(id))result.set(id,{user_id:r.user_id,descriptor:r.descriptor,name:r.name,email:r.email,project_id:r.project_id,project:r.project,project_resolution:r.project_resolution,license:r.license,last_org_access_utc:r.last_org_access_utc,_routes:0,_admin:'Sin indicio'});
    const item=result.get(id);
    item._routes++;
    if(isAdmin(r))item._admin='Revisar';
@@ -779,7 +896,7 @@ const size=30;
 function menu(id){
  const group=views[id]?.[0]||0;
  $('nav').innerHTML=sections.map((name,i)=>(i===1?'<div class="label">INVENTARIO</div>':i===6?'<div class="label">REVISIÓN</div>':'')+
- `<button class="nav ${i===group?'active':''}" ${jump(i)} ${i===group?'aria-current="page"':''}>${icon(i)}${name}</button>`).join('');
+ `<button class="nav ${i===group?'active':''}" ${jump(i===8?81:i)} ${i===group?'aria-current="page"':''}>${icon(i)}${name}</button>`).join('');
  $('side').classList.remove('open');
 }
 function failure(error){
@@ -803,7 +920,7 @@ async function go(id,filters={},restore=null){
    }
    source=id===81?(consolidated??=consolidate()):data[n];
    const allFields=[...new Set(fields.split(' ').concat(Object.keys(state.filters)))];
-   const commonFilters=Object.fromEntries(Object.entries(state.filters).filter(([k])=>k==='project_id'||k==='_user'||(section===4&&k==='license')));
+   // Las pestañas leen los filtros vigentes en el momento de hacer clic.
    const choices=allFields.map(k=>{
      let opts=k==='_review'?revTypes:k==='_activity'?bands:[...new Set(source.map(r=>value(r,k)))];
      if(k==='_activity'||k==='_review')opts=opts.slice();
@@ -813,7 +930,7 @@ async function go(id,filters={},restore=null){
      return `<label>${title(k)}<select data-field="${k}"><option value="">Todos</option>${opts.map(v=>`<option value="${esc(JSON.stringify(v))}" ${state.filters[k]===v?'selected':''}>${esc(show(k,v))}</option>`).join('')}</select></label>`;
    }).join('');
    main.innerHTML=`<div class="spread title"><div><h1>${name}</h1><p>${desc}</p></div>${trail.length?`<button class="btn" id="back">${icon(18,16)} Volver</button>`:''}</div>
-   ${tabs[section]?`<div class="tabs">${tabs[section].map(([v,t])=>`<button ${jump(v,commonFilters)} class="${v===id?'selected':''}">${t}</button>`).join('')}</div>`:''}
+   ${tabs[section]?`<div class="tabs">${tabs[section].map(([v,t])=>`<button ${jump(v)} class="${v===id?'selected':''}">${t}</button>`).join('')}</div>`:''}
    <div class="panel"><div class="filters"><label class="search">Buscar<input type="search" id="query" autocomplete="off" placeholder="Buscar en esta vista…" value="${esc(state.q)}"></label>${choices}<button class="link" id="clear">Limpiar</button></div>
    <div class="stats spread"><span id="count" aria-live="polite"></span><button class="btn primary" id="export">${icon(12,16)} Exportar CSV</button></div><div class="scroll"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div><div id="pages" class="pager spread"></div></div>`;
    if($('back'))$('back').onclick=()=>{const prev=trail.pop();go(prev.id,{},prev)};
@@ -843,14 +960,14 @@ function filterRows(){
  $('export').disabled=!visible.length;
  page();
 }
-const pills='ado_status membership classification effective_reported explicit inherited resolution state _admin'.split(' ');
+const pills='ado_status membership classification effective_reported explicit inherited resolution project_resolution state _admin'.split(' ');
 function cell(r,k,i){
  const raw=r[k], fallback={name:r.email||r.principal_name||r.descriptor||r.user_id,subject_name:r.acl_descriptor,member_name:r.member_descriptor,project:r.project_id,group:r.group_descriptor||r.role};
  const v=raw??'', txt=esc(v===''?fallback[k]||'—':show(k,v));
  const sub=k==='name'?r.email||r.upn:k==='project'&&state.id===2?r.description:k==='group'&&state.id===31?r.project:'';
- const tone=['active','Allow','wellFormed','ruta_visible','directa'].includes(v)?'green':['Deny','disabled','cobertura_parcial'].includes(v)?'red':['pending','pendingDisabled','Revisar','conciliar_entra','origen_desconocido'].includes(v)?'orange':v==='indirecta'?'violet':'';
+ const tone=['active','Allow','wellFormed','ruta_visible','directa','conciliado'].includes(v)?'green':['Deny','disabled','cobertura_parcial','proyecto_sin_identificar','asignacion_sin_ruta'].includes(v)?'red':['pending','pendingDisabled','Revisar','conciliar_entra','cobertura_insuficiente'].includes(v)?'orange':['indirecta','asignacion_no_heredada'].includes(v)?'violet':'';
  const body=i===0?`<button class="clip">${txt}</button>`:pills.includes(k)?`<span class="pill ${tone}">${txt}</span>`:k==='inactive_days'&&+v>meta.days?`<span class="pill orange">${txt}</span>`:txt;
- return `<td title="${esc(raw)}">${body}${sub?`<small>${esc(sub)}</small>`:''}</td>`;
+ return `<td title="${esc((k==='resolution'||k==='project_resolution')&&reasons[v]||raw)}">${body}${sub?`<small>${esc(sub)}</small>`:''}</td>`;
 }
 function page(){
  const cols=views[state.id][4].split(' '), start=state.page*size, last=Math.max(1,Math.ceil(visible.length/size));
@@ -880,7 +997,11 @@ function block(label,rows,line,id,filter){
  return `<section><div class="spread"><h3>${esc(label)} · ${fmt(rows.length)}</h3>${id?`<button class="link" ${jump(id,filter)}>Ver todo ${icon(10,15)}</button>`:''}</div>${rows.slice(0,6).map(r=>`<div class="route">${line(r)}</div>`).join('')||'<small>Sin registros visibles</small>'}${rows.length>6?`<small>Mostrando 6 de ${fmt(rows.length)}</small>`:''}</section>`;
 }
 const linkTo=(id,filter,label)=>`<button class="link" ${jump(id,filter)}>${esc(label)} ${icon(10,15)}</button>`;
-const accessLine=a=>`<strong>${esc(a.project||a.project_id||'Proyecto sin identificar')} · ${esc(a.group||a.role||'Sin grupo informado')}</strong><small>${esc(display(a.membership))} · ${esc(display(a.resolution))}</small>${route(a.path)}`;
+function accessLine(a){
+ const source=a.evidence==='entitlement'?'Asignación de Azure DevOps':'Membresía '+a.membership;
+ return `<strong>${esc(a.project||a.project_id||'Proyecto sin identificar')} · ${esc(a.group||a.role||'Sin grupo informado')}</strong><small>${esc(source)} · ${esc(display(a.resolution))}</small>`+
+  (a.evidence==='entitlement'&&a.matched_group_descriptor?prop('Grupo compatible',named(a.matched_group_descriptor)):'')+route(a.path);
+}
 const relation=m=>`<small>${esc(display(m.membership))} · ${esc(display(m.resolution))}</small>${route(m.path)}`;
 function inspect(n,r){
  const id=key(r);
@@ -913,10 +1034,22 @@ function inspect(n,r){
    const person=people.get(id);
    if(person)body+=`<button class="link" id="person">Abrir ficha de usuario ${icon(10,16)}</button>`;
    const rows=(byUser.get(id)||[]).filter(a=>projectKey(a)===projectKey(r));
+   const status=r.resolution||r.project_resolution;
+   body+='<section><h3>'+esc(display(status))+'</h3><p>'+esc(reasons[status])+'</p></section>';
+   if(r.matched_group_descriptor){
+     const proof=rows.filter(a=>a.evidence==='membresia'&&a.group_descriptor===r.matched_group_descriptor);
+     body+=block('Rutas compatibles',proof,relation,8,{_user:id,project_id:projectKey(r),_target:r.matched_group_descriptor});
+   }
+   const issues=(review.get(id)||[]).filter(f=>f.related===(r.project_id||r.project||'')&&['asignacion_sin_ruta','proyecto_sin_identificar','conciliar_acceso_entra'].includes(f.code));
+   if(issues.length)body+=block('Pendientes de este proyecto',issues,f=>esc(f.detail),7,{subject:id,related:r.project_id||r.project||''});
    body+=block('Evidencias de este proyecto',rows,accessLine,8,{_user:id,project_id:projectKey(r)});
  }
  if(n===4)body+=relation(r);
  if(n===9)body+=prop('Sujeto',named(r.subject))+prop('Relacionado',named(r.related))+route(r.detail.includes(' > ')?r.detail:'');
+ if(n===9&&['asignacion_sin_ruta','conciliar_acceso_entra','proyecto_sin_identificar'].includes(r.code)){
+   const project_id=r.code==='proyecto_sin_identificar'?(r.related?'nombre:'+r.related:''):r.related;
+   body+=linkTo(8,{_user:r.subject,project_id},'Revisar evidencias');
+ }
  const subject=({4:r.member_descriptor,6:r.group_descriptor,8:r.descriptor,9:r.subject})[n];
  if(subject&&identities.has(subject))body+=`<section><button class="link" id="subject">Abrir ficha · ${esc(named(subject))} ${icon(10,16)}</button></section>`;
  if([1,3,7].includes(n)&&r.descriptor)body+=`<section>${linkTo(6,{_owner:r.descriptor},'Ver ACL de este titular')}</section>`;
@@ -936,7 +1069,14 @@ document.addEventListener('click',e=>{
  if(e.target===drawer&&e.clientX<drawer.getBoundingClientRect().left)drawer.close();
  if(!el)return;
  const d=el.dataset;
- if(d.view!==undefined)go(+d.view,JSON.parse(d.filter||'{}'));
+ if(d.view!==undefined){
+   let filters=JSON.parse(d.filter||'{}');
+   if(el.closest('.tabs')){
+     const shared=['project_id','_user','project_resolution','license'];
+     filters=Object.fromEntries(Object.entries(state.filters).filter(([k])=>shared.includes(k)));
+   }
+   go(+d.view,filters);
+ }
  if(d.sort){state.dir=state.sort===d.sort?-state.dir:1;state.sort=d.sort;state.page=0;filterRows()}
  if(d.row!==undefined)inspect(views[state.id][1],visible[+d.row]);
 });

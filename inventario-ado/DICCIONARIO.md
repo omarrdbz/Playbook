@@ -8,6 +8,7 @@ El panel conserva los nueve CSV originales. Al descargar **Certificación → Us
 |---|---|---|---|
 | `_routes` | Entero | Conteo de filas de 05 por cuenta y proyecto | Cantidad de evidencias, incluidas asignaciones sin ruta. Puede haber varias para el mismo acceso. |
 | `_admin` | Texto | Rol projectAdministrator de 05 o coincidencia del usuario y grupo con membresía administrativa probable de 09 | Revisar si hay algún indicio. Sin indicio significa que no se encontró evidencia en estas fuentes. No determina el permiso efectivo. |
+| `project_resolution` | Texto | Resumen del campo homónimo de 05 | Estado consolidado por cuenta y proyecto. Véanse las prioridades en el [README](README.md#conciliación-de-accesos-por-proyecto). |
 
 Los demás conteos y filtros calculados en pantalla no se añaden a los CSV originales. En Proyectos, los usuarios se cuentan por identidad única en 05 y los grupos por proyecto de 03. Los posibles administradores usan el mismo criterio que `_admin`. Los miembros directos por grupo se cuentan por descriptor único en 04. El resumen de actividad toma `inactive_days` de 01 y separa los registros sin fecha utilizable. Cada motivo de revisión cuenta personas distintas dentro de ese motivo. Una persona puede figurar en varios.
 
@@ -93,7 +94,7 @@ En permisos, ACL significa lista de control de acceso y ACE significa entrada in
 | `membership` | Texto | Longitud de la ruta Graph | directa si hay un vínculo, indirecta si hay varios. no_determinada para una fila de entitlement sin ruta. |
 | `depth` | Entero | Cantidad de enlaces en path | Profundidad de esta ruta concreta. Puede haber rutas más cortas al mismo grupo. |
 | `path` | Texto | Secuencia de descriptores observados | Desde el sujeto hasta el grupo, separados por > con espacios. Vacío cuando la API no entrega la ruta. |
-| `resolution` | Texto | Validación local de ruta o asignación | ruta_visible, conciliar_entra, identidad_sin_resolver, ciclo, reportado_sin_ruta u origen_desconocido. No constituye una comprobación de permisos efectivos. |
+| `resolution` | Texto | Validación de la ruta de membresía | ruta_visible, conciliar_entra, identidad_sin_resolver o ciclo. No determina permisos efectivos. |
 | `requires_ms_graph` | Booleano | origin aad del grupo o de algún grupo de la ruta | True señala conciliación futura. False solo describe la ruta observada. Vacío si no hay ruta que evaluar. |
 | `organization` | Texto | Argumento organizacion | Nombre de la organización consultada. Para comparar ejecuciones conserva también la fecha. |
 | `extracted_utc` | Fecha UTC | Reloj local al inicio de la ejecución | Fecha común a todos los archivos de la ejecución. Los datos pueden cambiar durante la lectura. |
@@ -118,9 +119,13 @@ En permisos, ACL significa lista de control de acceso y ACE significa entrada in
 | `project_inheritance` | Texto | ProjectEntitlement.projectPermissionInherited | inherited, notInherited o notSet si se informa. No expresa el número de grupos de la ruta. |
 | `last_org_access_utc` | Fecha UTC | UserEntitlement o ServicePrincipalEntitlement.lastAccessedDate | Último acceso a la organización. Nunca mide actividad por proyecto. Los centinelas quedan vacíos. |
 | `evidence` | Texto | Fuente local de la fila | entitlement para la asignación por API o membresia para una ruta Graph. Las dos pueden corresponder al mismo acceso. |
-| `resolution` | Texto | Validación local de ruta o asignación | ruta_visible, conciliar_entra, identidad_sin_resolver, ciclo, reportado_sin_ruta u origen_desconocido. No constituye una comprobación de permisos efectivos. |
-| `requires_ms_graph` | Booleano | origin aad del grupo o de algún grupo de la ruta | True señala conciliación futura. False solo describe la ruta observada. Vacío si no hay ruta que evaluar. |
+| `resolution` | Texto | Resultado de comparar el entitlement y las rutas de la cuenta | conciliado, ruta_visible, asignacion_no_heredada, conciliar_entra, asignacion_sin_ruta, proyecto_sin_identificar o cobertura_insuficiente. Describe esta evidencia. |
+| `requires_ms_graph` | Booleano | Grupos AAD de la ruta o conjunto de rutas compatibles | Para una ruta, True si atraviesa Entra. Para una asignación emparejada, True si todas las rutas compatibles dependen de Entra. Vacío si no se pudo emparejar. |
 | `path` | Texto | Secuencia de descriptores observados | Desde el sujeto hasta el grupo, separados por > con espacios. Vacío cuando la API no entrega la ruta. |
+| `source_resolution` | Texto | Interpretación previa al cruce, calculada localmente | Para entitlement, reportado_sin_ruta si hay origen declarado o notInherited, y origen_desconocido en los demás casos. Para Graph, ruta_visible o conciliar_entra. Conserva el diagnóstico original. |
+| `normalized_role` | Texto | groupType o identificación local de grupo VSTS único del proyecto | projectReader, projectContributor o projectAdministrator. Vacío en grupos ambiguos o roles no reconocidos. |
+| `matched_group_descriptor` | Texto | Cruce de descriptor de cuenta, ID de proyecto, rol y ruta | Grupo de destino compartido por las evidencias compatibles. Vacío sin cruce. No prueba causalidad. La etiqueta original se conserva en group. |
+| `project_resolution` | Texto | Consolidación de las resoluciones para la cuenta y el proyecto | Estado de revisión común a sus evidencias. Una ruta emparejada se representa por la resolución de su asignación. Los datos incompletos y los roles pendientes tienen prioridad sobre las coincidencias. |
 | `organization` | Texto | Argumento organizacion | Nombre de la organización consultada. Para comparar ejecuciones conserva también la fecha. |
 | `extracted_utc` | Fecha UTC | Reloj local al inicio de la ejecución | Fecha común a todos los archivos de la ejecución. Los datos pueden cambiar durante la lectura. |
 

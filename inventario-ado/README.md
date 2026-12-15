@@ -32,7 +32,7 @@ Al terminar, abre con doble clic `dashboard.html` en la carpeta UTC que indica l
 | Identidades de servicio | Consulta cada cuenta técnica, sus membresías y los campos de origen. |
 | Permisos | Filtra las acciones prioritarias, el recurso mediante búsqueda y los tres niveles de permisos. Los datos de ACL se descomprimen al entrar por primera vez. |
 | Hallazgos | Filtra por clasificación y motivo. El indicador de cobertura en la parte superior abre las incidencias de extracción cuando las hay. |
-| Certificación | Selecciona un proyecto. **Usuarios por proyecto** agrupa las rutas de cada cuenta y **Evidencias** permite revisarlas por separado. El panel prepara la revisión y no registra aprobaciones ni cambia accesos. |
+| Certificación | **Usuarios por proyecto** muestra el estado de conciliación por cuenta y proyecto. **Evidencias** permite filtrar por rol estándar, fuente, resolución y membresía. El panel prepara la revisión y no registra aprobaciones ni cambia accesos. |
 
 Los encabezados ordenan la tabla. **Exportar CSV** descarga todas las filas filtradas, incluidas las demás páginas, en UTF-8 con BOM. Las vistas de origen conservan las columnas del CSV correspondiente. La vista consolidada tiene columnas propias descritas en el diccionario. Cierra las fichas con **Esc**. Usa **Volver** para recuperar la vista anterior y **Limpiar** para quitar todos los filtros de la vista actual.
 
@@ -79,6 +79,36 @@ Consulta el [diccionario de datos](DICCIONARIO.md) para el origen, tipo y límit
 4. Sigue `path` en `04` y busca los descriptores en `01`, `03` y `07`. Revisa `rule_ids` en `06`. Una regla puede estar pendiente o haber fallado. Las reglas por sí solas no se expanden a accesos concedidos.
 5. Para revisar acciones sensibles filtra `priority=True` en `08`. Conserva el recurso, el descriptor original y las máscaras. Por último, revisa los demás candidatos de `09` con el responsable. El informe no determina incumplimientos.
 
+## Conciliación de accesos por proyecto
+
+**Para aplicar el cambio a una extracción anterior, vuelve a ejecutar el script.** El HTML y los CSV anteriores permanecen intactos. La nueva ejecución conserva ambos orígenes en `05_project_access.csv` y resuelve cada asignación después de recorrer las membresías de esa cuenta.
+
+Por ejemplo, una fila de **Project Contributors** y otra de **Contributors** pueden describir el mismo acceso. En **Certificación → Usuarios por proyecto** se cuenta una persona y se muestran dos evidencias. Abre su ficha o cambia a **Evidencias** para revisar el origen y las rutas. Un filtro de estado por proyecto se conserva al pasar a Evidencias. La columna Resolución de cada evidencia puede diferir del estado global del proyecto.
+
+| Tipo de rol declarado por Azure DevOps | Grupo de seguridad esperado en el proyecto |
+|---|---|
+| `projectReader` | Readers |
+| `projectContributor` | Contributors |
+| `projectAdministrator` | Project Administrators |
+
+El cruce exige el mismo descriptor de usuario, el mismo ID de proyecto y una ruta que llegue al descriptor del grupo candidato. El grupo debe ser de origen VSTS, tener ámbito de proyecto y ser el único con ese nombre estándar en el proyecto. El nombre se compara sin distinguir mayúsculas y se eliminan los espacios de los extremos. El tipo de rol sale de `group.groupType`. Un nombre libre como “Project Readers” no basta para atribuir un rol. No se interpretan roles personalizados, nombres traducidos ni identificadores ausentes por semejanza.
+
+**Conciliado expresa compatibilidad entre las fuentes.** Azure DevOps no devuelve el descriptor del grupo en el rol del entitlement. Los nombres estándar siguen siendo una heurística y una ruta compatible no demuestra la causa exacta de la concesión ni el permiso efectivo. Se preservan el tipo de herencia que declara Azure DevOps y cada ruta observada.
+
+| Estado | Interpretación y acción |
+|---|---|
+| Conciliado | Coincidencia con al menos una ruta sin grupos Entra. No se genera un hallazgo por procedencia. |
+| Ruta visible | Graph muestra una membresía de proyecto sin una asignación emparejada. |
+| Asignación no heredada | Azure DevOps indica `notInherited` y no se ha establecido una coincidencia. No exige localizar una ruta anidada. |
+| Conciliar en Entra | La ruta pasa por Entra. Si todas las rutas compatibles dependen de Entra, la asignación recibe este estado y el aviso informativo `conciliar_acceso_entra`. |
+| Asignación sin ruta | Falta una ruta compatible, el grupo no es inequívoco o el rol no tiene equivalencia automática. El hallazgo `asignacion_sin_ruta` indica el motivo y el rol. |
+| Proyecto sin identificar | Falta `projectRef.id`. Se registra `proyecto_sin_identificar` aunque el nombre coincida. |
+| Cobertura insuficiente | Faltan datos para evaluar la relación. Revisa los fallos del catálogo de grupos, de asignaciones, de membresías del grupo o sus subgrupos, cortes de rutas y descriptores ausentes. |
+
+**Varias rutas o roles.** Cada evidencia conserva su fila. Una ruta adicional por Entra mantiene su marca de conciliación incluso cuando otra ruta independiente permite conciliar el rol. Una coincidencia de Readers nunca cierra una excepción de Contributors. La ficha del proyecto prioriza, en orden, proyecto sin identificar, asignación sin ruta, cobertura insuficiente, conciliación en Entra, conciliado, asignación no heredada y ruta visible. Si falla la lectura de asignaciones de usuario, las rutas ya observadas se mantienen y el resumen indica la falta de cobertura.
+
+El aviso genérico `acceso_por_aclarar` se sustituyó por los motivos específicos anteriores. Los avisos de conciliación idénticos se deduplican por cuenta, código, referencia y detalle. Los hallazgos independientes, como una membresía administrativa, se conservan. Para comprobarlo en el ejemplo, abre **Banca digital** y compara a **Ana Pérez** (un rol sin ruta), **Ana López** (Contributors conciliado en ese proyecto) y **Ana Ríos** (ruta administrativa por Entra).
+
 ## Criterios y límites
 
 - Se paginan proyectos e identidades Graph con el encabezado de continuación y los derechos de usuarios con `continuationToken` del cuerpo. Se detecta la repetición de tokens. Se reintentan hasta tres veces errores transitorios, incluido 429. Las consultas son secuenciales. Hay una lectura de membresías por grupo, lecturas de ID cuando falta la clave y lecturas por principal de servicio. Una organización grande puede tardar. Las APIs no ofrecen una instantánea transaccional común.
@@ -88,7 +118,7 @@ Consulta el [diccionario de datos](DICCIONARIO.md) para el origen, tipo y límit
 - Graph de Azure DevOps solo permite profundidad 1 en esta consulta. Se solicita `direction=down`, se eliminan aristas repetidas y se recorren rutas simples, sin volver a visitar un nodo en la misma ruta. Las referencias desconocidas se conservan como relaciones directas y se detiene su expansión. El límite de 50 000 expansiones por sujeto protege contra grafos combinatorios y genera una incidencia si trunca rutas. Las rutas distintas son evidencias distintas.
 - Cada grupo AAD se señala para conciliación aunque no tenga miembros visibles. Las rutas que atraviesan esos grupos reflejan solo vínculos observados. Para confirmar miembros y estado de cuenta se necesitará Microsoft Graph con autorización independiente. El PAT de Azure DevOps se usa exclusivamente en Azure DevOps.
 - La API de principales de servicio puede incluir identidades administradas. Se preservan los metadatos devueltos. Para confirmar el subtipo se requiere contrastar `origin_id` con [servicePrincipalType en Microsoft Graph](https://learn.microsoft.com/en-us/graph/api/resources/serviceprincipal). En esta versión se agrupan como `service_principal`. Las cuentas Build se identifican por el dominio Build de VSTS y las de autoridad local se marcan como probables.
-- Las membresías directas, las asignaciones de proyecto con `notInherited`, los roles administrativos y los nombres administrativos probables generan indicios separados. `assignmentSource=unknown` no prueba una asignación directa de licencia.
+- Las membresías directas, los roles administrativos y los nombres administrativos probables generan indicios separados. Las asignaciones de proyecto con `notInherited` se consultan en 05. `assignmentSource=unknown` no prueba una asignación directa de licencia.
 
 ### Alcance de la auditoría de permisos
 
