@@ -44,6 +44,7 @@ En permisos, ACL significa lista de control de acceso y ACE significa entrada in
 | `created_utc` | Fecha UTC | UserEntitlement.dateCreated | Alta en la organización. No corresponde al alta en Entra. |
 | `last_org_access_utc` | Fecha UTC | UserEntitlement o ServicePrincipalEntitlement.lastAccessedDate | Último acceso a la organización. Nunca mide actividad por proyecto. Los centinelas quedan vacíos. |
 | `inactive_days` | Entero | Diferencia entre extracted_utc y last_org_access_utc | Días completos transcurridos. Vacío ante fechas futuras o no utilizables. El umbral de revisión es estrictamente mayor a --dias. |
+| `activity_review` | Texto | Cruce local de ado_status, lastAccessedDate e inactive_days | pendiente_con_acceso si pending tiene fecha válida, incluso con cero días. pendiente_activacion si pending carece de fecha o usa el centinela 0001-01-01. deshabilitado para pendingDisabled y disabled. activo_con_acceso o activo_sin_acceso_reciente para active según --dias. sin_informacion_suficiente en los demás casos. No modifica el estado original. |
 | `organization` | Texto | Argumento organizacion | Nombre de la organización consultada. Para comparar ejecuciones conserva también la fecha. |
 | `extracted_utc` | Fecha UTC | Reloj local al inicio de la ejecución | Fecha común a todos los archivos de la ejecución. Los datos pueden cambiar durante la lectura. |
 
@@ -206,10 +207,12 @@ En permisos, ACL significa lista de control de acceso y ACE significa entrada in
 
 | Campo | Tipo | Origen | Significado y límites |
 |---|---|---|---|
-| `classification` | Texto | Clasificación local | candidato_a_revision para indicios o cobertura_parcial para incidencias de consulta y truncamiento. Ninguna equivale a un incumplimiento. |
+| `classification` | Texto | Clasificación local | candidato_a_revision, informativo o cobertura_parcial. Los fallos de consulta y truncamientos se muestran aparte. Ningún valor confirma incumplimiento. |
 | `code` | Texto | Regla local de revisión o control de cobertura | Motivo legible para filtrar. Un mismo sujeto puede tener varios motivos. |
 | `subject` | Texto | Sujeto de la comprobación o fuente de la consulta | Descriptor, identificador o nombre de operación, según code. Puede no resolverse. |
 | `related` | Texto | Contexto de la comprobación | Grupo, proyecto, recurso, licencia, fecha, estado o referencia relacionada. Opcional. |
-| `detail` | Texto | Mensaje generado localmente | Explicación, ruta o estado HTTP. Se omiten los cuerpos de error y las credenciales. |
+| `detail` | Texto | Mensaje local, recuento de rutas, datos de identidad o acción de ACL | Explica la observación. En riesgos puede señalar metaType guest o inactividad superior al umbral. Se omiten cuerpos de error y credenciales. |
+| `category` | Texto | Clasificación local según motivo y tipo de grupo | riesgos_acceso, revision_accesos, optimizacion o informacion_calidad. Para grupos sin miembros, solo los posiblemente personalizados se clasifican en optimizacion. |
+| `requires_review` | Booleano | Regla local de atención | True para candidato_a_revision, incluidos los casos técnicos que merecen revisión. False para informativos y cobertura_parcial. Las incidencias de cobertura tienen un indicador separado. Véanse los [criterios del panel](README.md#cómo-priorizar-los-hallazgos). |
 | `organization` | Texto | Argumento organizacion | Nombre de la organización consultada. Para comparar ejecuciones conserva también la fecha. |
 | `extracted_utc` | Fecha UTC | Reloj local al inicio de la ejecución | Fecha común a todos los archivos de la ejecución. Los datos pueden cambiar durante la lectura. |

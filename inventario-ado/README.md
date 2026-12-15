@@ -31,7 +31,7 @@ Al terminar, abre con doble clic `dashboard.html` en la carpeta UTC que indica l
 | Licencias | Cambia entre asignaciones y reglas. Filtra por origen o revisa usuarios con licencia sin proyecto visible. |
 | Identidades de servicio | Consulta cada cuenta técnica, sus membresías y los campos de origen. |
 | Permisos | Filtra las acciones prioritarias, el recurso mediante búsqueda y los tres niveles de permisos. Los datos de ACL se descomprimen al entrar por primera vez. |
-| Hallazgos | Filtra por clasificación y motivo. El indicador de cobertura en la parte superior abre las incidencias de extracción cuando las hay. |
+| Hallazgos | Abre los candidatos de revisión, consulta información adicional por categoría y exporta los registros filtrados. |
 | Certificación | **Usuarios por proyecto** muestra el estado de conciliación por cuenta y proyecto. **Evidencias** permite filtrar por rol estándar, fuente, resolución y membresía. El panel prepara la revisión y no registra aprobaciones ni cambia accesos. |
 
 Los encabezados ordenan la tabla. **Exportar CSV** descarga todas las filas filtradas, incluidas las demás páginas, en UTF-8 con BOM. Las vistas de origen conservan las columnas del CSV correspondiente. La vista consolidada tiene columnas propias descritas en el diccionario. Cierra las fichas con **Esc**. Usa **Volver** para recuperar la vista anterior y **Limpiar** para quitar todos los filtros de la vista actual.
@@ -67,7 +67,7 @@ Cada ejecución crea su propio directorio UTC, por ejemplo `output/2026-12-14T16
 | `06_group_rules.csv` | Regla y asociación proyecto/rol. Una regla sin proyectos también aparece. |
 | `07_service_identities.csv` | Identidad de servicio visible, con licencia y proyectos cuando se reportan. |
 | `08_permissions.csv` | Acción definida por el espacio de seguridad para una entrada de ACL visible. |
-| `09_findings.csv` | Candidato a revisión o incidencia de cobertura. |
+| `09_findings.csv` | Candidato a revisión, registro informativo o incidencia de cobertura. Filtra `requires_review=True` para reproducir la vista inicial. |
 
 Consulta el [diccionario de datos](DICCIONARIO.md) para el origen, tipo y límites de cada columna.
 
@@ -78,6 +78,29 @@ Consulta el [diccionario de datos](DICCIONARIO.md) para el origen, tipo y límit
 3. En `05_project_access.csv`, filtra por `project_id`. Para contar personas únicas usa el par `user_id, project_id` y revisa identificadores faltantes con `descriptor`. Conserva las filas de evidencia para explicar cada acceso. `entitlement` proviene de la asignación reportada por Azure DevOps y `membresia` de una ruta hacia un grupo del proyecto. Pueden coexistir para la misma persona. La pertenencia indica una relación con el proyecto y requiere validación antes de certificar permisos.
 4. Sigue `path` en `04` y busca los descriptores en `01`, `03` y `07`. Revisa `rule_ids` en `06`. Una regla puede estar pendiente o haber fallado. Las reglas por sí solas no se expanden a accesos concedidos.
 5. Para revisar acciones sensibles filtra `priority=True` en `08`. Conserva el recurso, el descriptor original y las máscaras. Por último, revisa los demás candidatos de `09` con el responsable. El informe no determina incumplimientos.
+
+## Cómo priorizar los hallazgos
+
+Abre **Hallazgos** desde el menú. La vista inicial aplica **Requiere revisión → Sí** y coloca primero los riesgos de acceso, dando prioridad a cuentas invitadas o que superan el umbral de inactividad. El contador muestra registros, no usuarios únicos. Los totales superiores corresponden a la extracción completa. La cifra sobre la tabla y la descarga corresponden al filtro actual.
+
+| Categoría | Qué incluye | Qué revisar |
+|---|---|---|
+| Riesgos de acceso | Roles administrativos, pertenencia probable a grupos administradores y permisos sensibles explícitos de una cuenta de usuario. | Confirma que el rol sigue justificado. Consulta la ficha, las rutas y las entradas de ACL del recurso. |
+| Revisión de accesos | Asignaciones sin ruta, asignaciones que dependen de Entra y cuentas pendientes sin fecha de acceso registrada. | Valida procedencia, necesidad y estado de la invitación. |
+| Optimización | Inactividad superior a `--dias`, licencias sin proyecto visible y grupos posiblemente personalizados sin miembros visibles. | Comprueba la cobertura y el uso previsto antes de proponer cambios. |
+| Información y calidad de datos | Observaciones ordinarias, errores de cobertura y casos técnicos. | Revisa identidades sin resolver, ciclos, vínculos duplicados, proyectos sin ID y fechas inválidas o futuras. Los demás registros de esta categoría quedan fuera del contador. |
+
+**Informativos** muestra las observaciones sin acción sugerida. **Todos** incluye además los candidatos y las incidencias de cobertura. Seleccionar una tarjeta de categoría abre todos sus registros. Puedes combinar **Categoría**, **Requiere revisión**, **Clasificación** y **Motivo**. El aviso de **Cobertura parcial** conserva su contador propio y lleva a las consultas fallidas. Revísalo antes de interpretar ausencias.
+
+### Cómo se distinguen los casos
+
+- **Membresía directa ordinaria.** Pertenecer directamente a Readers, Contributors o un equipo es informativo. Las relaciones continúan en `04_memberships.csv` y en Grupos → Membresías. Una entrada de ACL individual es una evidencia distinta.
+- **Administración.** Las rutas directas e indirectas hacia un mismo grupo administrador se resumen en un candidato por usuario y grupo. El detalle muestra cuántas hay de cada tipo y si interviene Entra. Al abrirlo, selecciona **Ver rutas a este grupo**. Si una asignación de administrador se empareja con el grupo, no se duplica el aviso por la segunda fuente. Los nombres estándar son indicios que requieren validación.
+- **Permiso individual sensible.** Se genera un candidato por acción prioritaria, entrada de ACL y recurso cuando la identidad se resuelve como usuario y el estado explícito es `Allow`. Usa **Ver permisos explícitos** para contrastar las máscaras originales en 08. Los permisos únicamente heredados, las entradas de grupo y los permisos efectivos por sí solos no activan este motivo.
+- **Grupos sin miembros visibles.** Una consulta correcta con cero vínculos se registra como informativa si el grupo parece predeterminado, es de Entra o su clase se desconoce. Si parece personalizado, se incluye en Optimización. Los nombres traducidos y los equipos pueden producir coincidencias imperfectas. Una consulta fallida deja el conteo como **Sin confirmar** y genera una incidencia de cobertura. Un grupo vacío puede ser intencional.
+- **Activación.** Una cuenta `pending` con fecha de acceso utilizable figura como **Pendiente con acceso registrado**, incluso con cero días transcurridos. Ese dato es informativo y no modifica el estado devuelto por Azure DevOps. `pendingDisabled` se muestra como deshabilitado. Los indicadores de usuarios del resumen cuentan personas por motivo y pueden solaparse.
+
+En el ejemplo ficticio, busca **María Ríos** para comprobar la actividad del mismo día. Filtra **Grupo sin miembros visibles** en Informativos para ver Build Administrators y en Optimización para ver Operaciones.
 
 ## Conciliación de accesos por proyecto
 
@@ -112,13 +135,15 @@ El aviso genérico `acceso_por_aclarar` se sustituyó por los motivos específic
 ## Criterios y límites
 
 - Se paginan proyectos e identidades Graph con el encabezado de continuación y los derechos de usuarios con `continuationToken` del cuerpo. Se detecta la repetición de tokens. Se reintentan hasta tres veces errores transitorios, incluido 429. Las consultas son secuenciales. Hay una lectura de membresías por grupo, lecturas de ID cuando falta la clave y lecturas por principal de servicio. Una organización grande puede tardar. Las APIs no ofrecen una instantánea transaccional común.
-- La inactividad se calcula en días completos UTC desde `lastAccessedDate` **en la organización**. Se marca al superar `--dias` (90 por defecto). Fechas ausentes, de año 1 o inválidas quedan vacías. Una fecha futura se señala sin calcular días. Los estados `pending` y `pendingDisabled` se conservan diferenciados. La licencia sin proyecto visible es una pista para revisar la cobertura. No implica que se pueda retirar.
+- La inactividad se calcula en días completos UTC desde `lastAccessedDate` **en la organización**. Se marca al superar `--dias` (90 por defecto). Fechas ausentes, de año 1 o inválidas quedan vacías. Una fecha futura se señala sin calcular días. La licencia sin proyecto visible es una pista para revisar la cobertura. No implica que se pueda retirar.
+- **Estado y actividad** en Usuarios se calcula por separado de `ado_status`. El resumen distingue **Pendientes con acceso registrado** (estado `pending` y fecha válida, incluido el día de la extracción) de **Pendientes sin acceso registrado** (estado `pending` y fecha ausente o centinela). Una cuenta con acceso antiguo puede figurar además en inactividad. Las cuentas `pendingDisabled` y `disabled` se muestran como deshabilitadas y quedan fuera de ambas listas. Las fechas futuras o ilegibles quedan para revisión.
+- En el ejemplo, filtra **Pendientes con acceso registrado** para ver una cuenta con cero días de inactividad. Contrasta los casos con la misma cuenta en **Organization settings → Users** y verifica la fecha de extracción. [Microsoft explica que Last Access también recoge uso mediante Git, IDE o Azure Artifacts](https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/faq-user-and-permissions-management?view=azure-devops). Esta fecha por sí sola no demuestra un inicio de sesión interactivo ni permite decidir una baja.
 - `ado_status` refleja el estado de acceso en Azure DevOps. El estado de la cuenta en Entra queda sin consultar. El nombre principal de una cuenta AAD se conserva como UPN informado por el proveedor y puede diferir del correo. Las cuentas de usuario pueden incluir automatizaciones sin atributos distintivos.
 - El ámbito usa el dominio de los grupos VSTS observado en los ejemplos oficiales. Los nombres de grupos integrados en inglés solo dan indicios. Las traducciones, cambios de nombre, equipos y coincidencias con grupos personalizados requieren revisión. Un dominio de Entra no identifica un proyecto.
 - Graph de Azure DevOps solo permite profundidad 1 en esta consulta. Se solicita `direction=down`, se eliminan aristas repetidas y se recorren rutas simples, sin volver a visitar un nodo en la misma ruta. Las referencias desconocidas se conservan como relaciones directas y se detiene su expansión. El límite de 50 000 expansiones por sujeto protege contra grafos combinatorios y genera una incidencia si trunca rutas. Las rutas distintas son evidencias distintas.
 - Cada grupo AAD se señala para conciliación aunque no tenga miembros visibles. Las rutas que atraviesan esos grupos reflejan solo vínculos observados. Para confirmar miembros y estado de cuenta se necesitará Microsoft Graph con autorización independiente. El PAT de Azure DevOps se usa exclusivamente en Azure DevOps.
 - La API de principales de servicio puede incluir identidades administradas. Se preservan los metadatos devueltos. Para confirmar el subtipo se requiere contrastar `origin_id` con [servicePrincipalType en Microsoft Graph](https://learn.microsoft.com/en-us/graph/api/resources/serviceprincipal). En esta versión se agrupan como `service_principal`. Las cuentas Build se identifican por el dominio Build de VSTS y las de autoridad local se marcan como probables.
-- Las membresías directas, los roles administrativos y los nombres administrativos probables generan indicios separados. Las asignaciones de proyecto con `notInherited` se consultan en 05. `assignmentSource=unknown` no prueba una asignación directa de licencia.
+- Las membresías directas ordinarias son informativas. Las asignaciones de proyecto con `notInherited` se consultan en 05. `assignmentSource=unknown` no prueba una asignación directa de licencia.
 
 ### Alcance de la auditoría de permisos
 

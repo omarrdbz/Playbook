@@ -27,7 +27,7 @@ MEM = "vsaex.dev.azure.com"
 PREVIEW = "7.1-preview.1"
 
 COLUMNS = {
-    "01_users": "user_id descriptor name email upn principal_name subject_kind meta_type origin origin_id entra_id ado_status entra_status license account_license msdn_license licensing_source license_assignment rule_ids created_utc last_org_access_utc inactive_days",
+    "01_users": "user_id descriptor name email upn principal_name subject_kind meta_type origin origin_id entra_id ado_status entra_status license account_license msdn_license licensing_source license_assignment rule_ids created_utc last_org_access_utc inactive_days activity_review",
     "02_projects": "project_id project description state visibility last_update_utc",
     "03_groups": "group_id descriptor name principal_name description origin origin_id domain scope project_id project classification requires_ms_graph",
     "04_memberships": "member_descriptor member_id member_kind member_name group_descriptor group_id group membership depth path resolution requires_ms_graph",
@@ -35,8 +35,15 @@ COLUMNS = {
     "06_group_rules": "rule_id group_descriptor group license account_license msdn_license licensing_source project_id project role role_name status last_executed_utc requires_ms_graph",
     "07_service_identities": "identity_id descriptor name principal_name email kind origin origin_id application_id domain meta_type ado_status license license_assignment last_org_access_utc project_ids rule_ids",
     "08_permissions": "category namespace_id namespace resource_token acl_descriptor descriptor subject_name action action_display bit priority explicit inherited effective_reported inherit_permissions allow deny inherited_allow inherited_deny effective_allow effective_deny",
-    "09_findings": "classification code subject related detail",
+    "09_findings": "classification code subject related detail category requires_review",
 }
+
+# Una observación puede ser útil para auditoría sin requerir una acción del responsable.
+RISK = {"membresia_administrativa_probable", "rol_administrativo", "permiso_individual_sensible"}
+ACCESS_REVIEW = {"asignacion_sin_ruta", "pendiente_activacion", "conciliar_acceso_entra"}
+OPTIMIZE = {"inactividad", "licencia_sin_proyecto_visible"}
+TECHNICAL = {"identidad_sin_resolver", "identidad_acl_sin_resolver", "ciclo", "proyecto_sin_identificar",
+             "fecha_futura", "fecha_acceso_invalida", "membresia_duplicada"}
 
 
 def excel(value):
@@ -64,13 +71,24 @@ class Report:
         self.files[number].writerow(map(excel, fields + self.common))
         self.count[number] += 1
 
-    def review(self, code, subject, related="", detail=""):
-        self.row(9, "candidato_a_revision", code, subject, related, detail)
+    def review(self, code, subject, related="", detail="", *, possible_custom=False):
+        if code in RISK:
+            category = "riesgos_acceso"
+        elif code in ACCESS_REVIEW:
+            category = "revision_accesos"
+        elif code in OPTIMIZE or (code == "grupo_sin_miembros_visibles" and possible_custom):
+            category = "optimizacion"
+        else:
+            category = "informacion_calidad"
+        attention = category != "informacion_calidad" or code in TECHNICAL
+        self.row(9, "candidato_a_revision" if attention else "informativo", code,
+                 subject, related, detail, category, attention)
 
     def gap(self, source, reason, ref=""):
         self.errors += 1
         self.failures[source].add(ref)
-        self.row(9, "cobertura_parcial", "consulta_incompleta", source, ref, reason)
+        self.row(9, "cobertura_parcial", "consulta_incompleta", source, ref, reason,
+                 "informacion_calidad", False)
         if self.errors <= 10:
             logging.warning("%s: %s", source, reason)
 
@@ -236,6 +254,7 @@ def get_groups(api, projects, rules):
         g["id"] = g.get("id") or api.storage_key(d)
         scope, pid, project, kind = group_info(g, projects)
         g["project_id"] = pid
+        g["classification"] = kind
         report.row(3, g["id"], d, g.get("displayName"), g.get("principalName"), g.get("description"),
                    g.get("origin"), g.get("originId"), g.get("domain"), scope, pid, project, kind, aad(g))
         if aad(g):
@@ -300,6 +319,20 @@ def export_rules(report, rules, projects):
                        iso(rule.get("lastExecuted")), aad(g))
 
 
+def activity_review(status, inactive, raw_last, days):
+    """Distingue el estado informado del uso observado, incluso si han pasado cero días."""
+    if status in ("disabled", "pendingDisabled"):
+        return "deshabilitado"
+    if status == "pending":
+        if inactive is not None:
+            return "pendiente_con_acceso"
+        if not raw_last or str(raw_last).startswith("0001-01-01"):
+            return "pendiente_activacion"
+    if status == "active" and inactive is not None:
+        return "activo_con_acceso" if inactive <= days else "activo_sin_acceso_reciente"
+    return "sin_informacion_suficiente"
+
+
 def export_people(api, people, projects, days):
     report = api.report
     for key, p in people.items():
@@ -331,15 +364,20 @@ def export_people(api, people, projects, days):
         if inactive is not None and inactive < 0:
             inactive = None
             report.review("fecha_futura", key, last)
+        review = activity_review(status, inactive, ent.get("lastAccessedDate"), days)
         report.row(1, uid, d, name, email, principal if aad(p) else "", principal, p.get("subjectKind"),
                    p.get("metaType"), p.get("origin"), origin_id, origin_id if aad(p) else "",
                    status, "no_consultado", *lic, assignment, "|".join(ids), iso(ent.get("dateCreated")),
-                   last, inactive)
+                   last, inactive, review)
         if inactive is not None and inactive > days:
             report.review("inactividad", key, last, f"{inactive} días completos sin acceso a la organización")
-        if status in ("pending", "pendingDisabled"):
-            report.review("pendiente_activacion", key, status)
-
+        p["inactive"] = inactive is not None and inactive > days
+        if review == "pendiente_con_acceso":
+            report.review(review, key, last, "Azure DevOps informa pending y registra acceso a la organización.")
+        elif review == "pendiente_activacion":
+            report.review(review, key, status, "Sin fecha de acceso registrada. Verificar antes de actuar.")
+        elif status == "pending" and not last:
+            report.review("fecha_acceso_invalida", key, status, "La fecha de acceso no se pudo interpretar.")
 
 
 def get_edges(api, groups, people):
@@ -362,7 +400,14 @@ def get_edges(api, groups, people):
             if member not in people and member not in groups:
                 report.review("identidad_sin_resolver", member, d)
         if count == 0 and report.errors == previous:
-            report.review("grupo_sin_miembros_visibles", d)
+            kind = groups[d].get("classification")
+            detail = {
+                "nativo_probable": "Grupo predeterminado probable. Puede estar vacío por diseño.",
+                "posible_personalizado": "Posible grupo personalizado. Verificar si sigue en uso.",
+                "entra": "La visibilidad interna de Entra puede ser parcial. Confirmar en Microsoft Graph.",
+            }.get(kind, "Sin miembros visibles. No se pudo determinar el tipo de grupo.")
+            report.review("grupo_sin_miembros_visibles", d, detail=detail,
+                          possible_custom=kind == "posible_personalizado")
         if i % 100 == 0:
             logging.info("Membresías consultadas de %d/%d grupos", i, len(groups))
     return parents
@@ -401,6 +446,15 @@ def incomplete_groups(report, parents):
             affected.add(d)
             pending.extend(parents.get(d, ()))
     return affected
+
+
+def risk_context(user):
+    flags = []
+    if (user.get("metaType") or "").casefold() == "guest":
+        flags.append("Identidad invitada")
+    if user.get("inactive"):
+        flags.append("Supera el umbral de inactividad")
+    return "".join(" · " + flag for flag in flags)
 
 
 def reconcile_access(report, key, user, projects, candidates, affected, paths):
@@ -457,8 +511,8 @@ def reconcile_access(report, key, user, projects, candidates, affected, paths):
                 why = "Sin ruta visible al grupo esperado"
             findings.add((status, pid, f"{reason} · {why}"))
         row["resolution"] = status
-        if tag == "projectAdministrator":
-            findings.add(("rol_administrativo", pid, tag))
+        if tag == "projectAdministrator" and not row.get("matched_group_descriptor"):
+            findings.add(("rol_administrativo", pid, tag + risk_context(user)))
 
     for code, related, detail in sorted(findings):
         report.review(code, key, related, detail)
@@ -492,6 +546,7 @@ def export_paths(report, parents, groups, people, projects):
     subjects.update(dict.fromkeys(people))
     for member in subjects:
         paths = []
+        admin_routes = defaultdict(Counter)
         obj = groups.get(member) or people.get(member) or {}
         kind = "group" if member in groups else obj.get("kind", "unknown")
         stack = [((member,), kind == "group" and aad(obj))]
@@ -519,10 +574,12 @@ def export_paths(report, parents, groups, people, projects):
                            mode, len(path), proof, resolution, check)
                 if kind == "user":
                     pid = g["project_id"]
-                    if mode == "directa":
+                    if (group or "").strip().casefold() in ADMINS and (g.get("origin") or "").lower() == "vsts":
+                        admin_routes[target][mode] += 1
+                        if check:
+                            admin_routes[target]["entra"] += 1
+                    elif mode == "directa":
                         report.review("membresia_directa", member, target, group)
-                    if (group or "").casefold() in ADMINS and g.get("origin") == "vsts":
-                        report.review("membresia_administrativa_probable", member, target, proof)
                     if pid:
                         paths.append(dict(project_id=pid, project=projects.get(pid), group_descriptor=target,
                                           group=group, assignment_source="graph", membership=mode,
@@ -535,6 +592,12 @@ def export_paths(report, parents, groups, people, projects):
                 report.gap("Rutas", "Límite de 50000 expansiones por sujeto", member)
                 break
         if kind == "user":
+            for target, counts in admin_routes.items():
+                label = groups[target].get("principalName") or groups[target].get("displayName")
+                detail = f"{label} · Rutas directas ({counts['directa']}) e indirectas ({counts['indirecta']})"
+                if counts["entra"]:
+                    detail += " · Confirmar rutas de Entra"
+                report.review("membresia_administrativa_probable", member, target, detail + risk_context(obj))
             reconcile_access(report, member, obj, projects, candidates, affected, paths)
 
 
@@ -616,9 +679,14 @@ def audit_permissions(api, subjects):
                 for action in actions:
                     name, bit = action["name"], action["bit"]
                     category = "politicas_ramas" if area == "git" and name in POLICY else area
+                    explicit = decision(*masks[:2], bit)
+                    person = subjects.get(d, {})
+                    if person.get("kind") == "user" and name in PRIORITY and explicit == "Allow":
+                        report.review("permiso_individual_sensible", d, acl.get("token"),
+                                      f"{category} · {name} · Allow explícito" + risk_context(person))
                     report.row(8, category, nid, ns.get("name"), acl.get("token"), raw, d,
                                subjects.get(d, {}).get("displayName"), name, action.get("displayName"),
-                               bit, name in PRIORITY, decision(*masks[:2], bit), decision(*masks[2:4], bit),
+                               bit, name in PRIORITY, explicit, decision(*masks[2:4], bit),
                                decision(*masks[4:], bit), acl.get("inheritPermissions"), *masks)
 
 
@@ -707,6 +775,13 @@ dialog{margin:0 0 0 auto;border:none;color:inherit;padding:0;width:min(610px,100
 @media(max-width:1010px){aside{display:none}aside.open{display:flex;box-shadow:0 0 0 100vw #081a3555; width:220px}main{margin:0}#menu{display:block}.title{align-items:flex-start}#stamp{font-size:12px}}
 @media(max-width:765px){.charts{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}.kpi .ico{position:absolute;top:13px;right:12px}.kpi b{margin-top:12px;font-size:25px}.kpi span{font-size:12px}#content{padding:20px 14px}h1{font-size:25px}header{padding:12px 15px;flex-wrap:wrap}.title{flex-wrap:wrap;gap:15px}.review,.section{padding:12px}.review{font-size:13px}.filters label{max-width:100%;flex:1}.chartBody{min-height:170px}.legend button{gap:7px}.bar{grid-template-columns:88px 1fr 42px}#org{max-width:48vw}.kpis{gap:9px}.kpi{padding:14px}.stats,.pager{flex-wrap:wrap}.inside,.drawerHead{padding:15px}.demo{font-size:10px}}
 @media(max-width:465px){.kpi .ico{position:static}.title p{font-size:13px}.review .ico{display:none}.chart{padding:14px}.center b{font-size:20px}.legend .flex{gap:5px}.filters .search{min-width:100%}}
+.overview{margin-bottom:18px;overflow:hidden}.overview .section{gap:12px}.overview .section .flex{gap:20px}.overview .link h2{color:#162946}
+.buckets{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line)}
+.bucket{padding:15px 19px;display:grid;grid-template-columns:32px 1fr;grid-template-rows:auto auto auto;column-gap:10px;align-content:start;font-size:13px;color:var(--muted);border-right:1px solid var(--line)}
+.bucket:last-child{border-right:none}.bucket:hover{background:#f5f8fe}.bucket strong{color:#1a2e49;font-size:14px;font-weight:600}.bucket .ico{grid-row:1/4;width:32px;height:32px;border-radius:8px}.bucket b{font-size:18px;color:#182942}.bucket small{font-size:11px}.overview .link:hover h2{color:var(--blue)}
+@media(max-width:1200px){.bucket{padding:13px 10px;column-gap:7px}.bucket strong{font-size:13px}}
+@media(max-width:850px){.buckets{grid-template-columns:1fr 1fr}.bucket{border-bottom:1px solid var(--line)}}
+@media(max-width:490px){.bucket{grid-template-columns:1fr;padding:12px}.bucket .ico{grid-row:auto;margin-bottom:6px}}
 </style>
 </head>
 <body>
@@ -764,7 +839,12 @@ const load=n=>jobs[n]??=unpack(n);
 const sections=['Resumen','Usuarios','Proyectos','Grupos','Licencias','Identidades de servicio','Permisos','Hallazgos','Certificación'];
 const labels={name:'Nombre',project:'Proyecto',project_id:'Proyecto',user_id:'ID de usuario',group:'Grupo',role:'Rol',group_id:'ID de grupo',origin:'Origen',classification:'Clasificación',scope:'Ámbito',state:'Estado',visibility:'Visibilidad',description:'Descripción',kind:'Tipo',email:'Correo',upn:'UPN',ado_status:'Estado en Azure DevOps',entra_status:'Estado en Entra',inactive_days:'Días sin acceso',license:'Licencia',license_assignment:'Asignación de licencia',last_org_access_utc:'Último acceso org.',created_utc:'Fecha de alta',last_update_utc:'Actualización',principal_name:'Nombre principal',member_name:'Miembro',member_kind:'Tipo de miembro',membership:'Membresía',path:'Ruta',depth:'Niveles',requires_ms_graph:'Conciliar en Entra',resolution:'Resolución',role_name:'Rol asignado',status:'Estado',rule_id:'ID de regla',rule_ids:'Reglas',action:'Acción',subject_name:'Titular',explicit:'Explícito',inherited:'Heredado',effective_reported:'Efectivo reportado',resource_token:'Recurso',priority:'Prioritaria',category:'Categoría',code:'Motivo',subject:'Sujeto',related:'Relacionado',detail:'Detalle',evidence:'Evidencia',assignment_source:'Origen del acceso',project_inheritance:'Herencia en proyecto',licensing_source:'Fuente de licencia',last_executed_utc:'Última ejecución',origin_id:'ID de origen',application_id:'ID de aplicación',domain:'Dominio',member_descriptor:'Descriptor de miembro',group_descriptor:'Grupo destino',identity_id:'ID de identidad',project_ids:'IDs de proyectos',_users:'Usuarios',_groups:'Grupos',_admins:'Posibles admins.',_members:'Miembros directos',_activity:'Último acceso',_review:'Revisión',_projects:'Proyectos',_routes:'Evidencias',_user:'Usuario',_target:'Grupo',_from:'Miembro',_owner:'Titular'};
 const title=k=>labels[k]||k.replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
-const textMap={active:'Activo',pending:'Pendiente',pendingDisabled:'Pendiente deshabilitado',disabled:'Deshabilitado',deleted:'Eliminado',expired:'Vencido',True:'Sí',False:'No',wellFormed:'Creado',private:'Privado',public:'Público',groupRule:'Regla de grupo',unknown:'Desconocido',user:'Usuario',group:'Grupo',entra:'Microsoft Entra',organizacion:'Organización',directa:'Directa',indirecta:'Indirecta',entitlement:'Asignación',membresia:'Membresía',no_determinada:'Sin determinar',conciliar_entra:'Conciliar en Entra',ruta_visible:'Ruta visible',sin_acl_visibles:'Sin ACL visibles',membresia_administrativa_probable:'Posible membresía administrativa',licencia_sin_proyecto_visible:'Licencia sin proyecto visible',pendiente_activacion:'Activación pendiente',membresia_directa:'Membresía directa',consulta_incompleta:'Consulta incompleta',cobertura_parcial:'Cobertura parcial',candidato_a_revision:'Candidato a revisión',rol_administrativo:'Rol administrativo',inactividad:'Inactividad',origen_desconocido:'Origen desconocido',no_consultado:'Sin consultar',reportado_sin_ruta:'Reportado sin ruta',service_principal:'Service Principal',build_service:'Build Service',service:'Servicio',probable_service:'Servicio probable'};
+const textMap={active:'Activo',pending:'Pendiente',pendingDisabled:'Pendiente deshabilitado',disabled:'Deshabilitado',deleted:'Eliminado',expired:'Vencido',True:'Sí',False:'No',wellFormed:'Creado',private:'Privado',public:'Público',groupRule:'Regla de grupo',unknown:'Desconocido',user:'Usuario',group:'Grupo',entra:'Microsoft Entra',organizacion:'Organización',directa:'Directa',indirecta:'Indirecta',entitlement:'Asignación',membresia:'Membresía',no_determinada:'Sin determinar',conciliar_entra:'Conciliar en Entra',ruta_visible:'Ruta visible',sin_acl_visibles:'Sin ACL visibles',membresia_administrativa_probable:'Posible membresía administrativa',licencia_sin_proyecto_visible:'Licencia sin proyecto visible',pendiente_activacion:'Pendiente sin acceso registrado',membresia_directa:'Membresía directa',consulta_incompleta:'Consulta incompleta',cobertura_parcial:'Cobertura parcial',candidato_a_revision:'Candidato a revisión',rol_administrativo:'Rol administrativo',inactividad:'Inactividad',origen_desconocido:'Origen desconocido',no_consultado:'Sin consultar',reportado_sin_ruta:'Reportado sin ruta',service_principal:'Service Principal',build_service:'Build Service',service:'Servicio',probable_service:'Servicio probable'};
+labels.activity_review='Estado y actividad';
+Object.assign(textMap,{pendiente_con_acceso:'Pendiente con acceso registrado',
+ deshabilitado:'Deshabilitado',activo_con_acceso:'Activo con acceso reciente',
+ activo_sin_acceso_reciente:'Activo sin acceso reciente',sin_informacion_suficiente:'Información insuficiente',
+ fecha_acceso_invalida:'Fecha de acceso inválida'});
 const display=v=>Object.hasOwn(textMap,v)?textMap[v]:String(v).replaceAll('_',' ').replace(/^./,x=>x.toUpperCase());
 Object.assign(labels,{normalized_role:'Rol estándar',project_resolution:'Estado por proyecto'});
 Object.assign(textMap,{conciliado:'Conciliado',asignacion_sin_ruta:'Asignación sin ruta',
@@ -780,7 +860,13 @@ const reasons={
  proyecto_sin_identificar:'Falta el ID del proyecto. El nombre por sí solo no permite conciliarlo.',
  cobertura_insuficiente:'Faltan datos para verificar la relación. Revisa la cobertura y los identificadores.'
 };
-const enums='ado_status entra_status classification scope state visibility kind member_kind membership requires_ms_graph resolution project_resolution normalized_role status priority category code evidence license_assignment assignment_source'.split(' ');
+labels.requires_review='Requiere revisión';
+Object.assign(textMap,{informativo:'Informativo',riesgos_acceso:'Riesgos de acceso',revision_accesos:'Revisión de accesos',
+ optimizacion:'Optimización',informacion_calidad:'Información y calidad de datos',
+ grupo_sin_miembros_visibles:'Grupo sin miembros visibles',permiso_individual_sensible:'Permiso individual sensible',
+ identidad_acl_sin_resolver:'Identidad de ACL sin resolver',conciliar_grupo_entra:'Validar grupo en Entra',
+ membresia_duplicada:'Membresía duplicada',licencia_sin_proyecto_visible:'Licencia sin proyecto visible'});
+const enums='ado_status activity_review entra_status classification scope state visibility kind member_kind membership requires_ms_graph resolution project_resolution normalized_role status priority requires_review category code evidence license_assignment assignment_source'.split(' ');
 const nice=(k,v)=>v==null||v===''?'Sin dato':enums.includes(k)?display(v):k.endsWith('_utc')?v.slice(0,10):String(v);
 const dates=v=>v?new Date(v).toLocaleString('es-MX',{timeZone:'UTC',day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})+' UTC':'—';
 const key=r=>r.descriptor||'id:'+r.user_id;
@@ -804,6 +890,8 @@ function prepare(){
   }
   for(const r of data[4]){index(memberOf,r.member_descriptor,r);index(members,r.group_descriptor,r)}
   for(const r of data[5]){index(byUser,key(r),r);if(projectKey(r))index(byProject,projectKey(r),r)}
+  // Orden inicial del panel. El CSV completo conserva el orden de extracción.
+  data[9].sort((a,b)=>reviewOrder(a)-reviewOrder(b));
   for(const r of data[9]){
     index(review,r.subject,r);
     if(r.code==='identidad_sin_resolver'&&r.subject)index(review,'id:'+r.subject,r);
@@ -819,19 +907,51 @@ function prepare(){
     p._users=distinct(a,key);
     p._admins=distinct(a.filter(isAdmin),key);
   }
-  for(const g of data[3])g._members=distinct((members.get(g.descriptor)||[]).filter(r=>r.membership==='directa'),r=>r.member_descriptor);
+  const failed=new Set(data[9].filter(f=>f.code==='consulta_incompleta'&&f.subject==='Membresías').map(f=>f.related));
+  for(const g of data[3])g._members=failed.has(g.descriptor)?'Sin confirmar':distinct((members.get(g.descriptor)||[]).filter(r=>r.membership==='directa'),r=>r.member_descriptor);
 }
 function isAdmin(r){
   return r.role==='projectAdministrator'||(review.get(key(r))||[]).some(f=>f.code==='membresia_administrativa_probable'&&r.group_descriptor&&f.related===r.group_descriptor);
 }
-const revTypes=['Inactividad','Activación pendiente','Licencia sin proyecto visible','Posible administración'];
+const revTypes=['Inactividad','Pendiente sin acceso registrado','Pendiente con acceso registrado','Licencia sin proyecto visible','Posible administración'];
 function matchReview(r,value){
   const v=review.get(key(r))||[];
-  return [()=>Number(r.inactive_days)>meta.days,()=>['pending','pendingDisabled'].includes(r.ado_status),
+  return [()=>Number(r.inactive_days)>meta.days,()=>r.activity_review==='pendiente_activacion',()=>r.activity_review==='pendiente_con_acceso',
           ()=>v.some(f=>f.code==='licencia_sin_proyecto_visible'),()=>v.some(f=>admins.has(f.code))][revTypes.indexOf(value)]();
 }
 const jump=(view,filter={})=>`data-view="${view}" data-filter="${esc(JSON.stringify(filter))}"`;
 const kpi=(id,n,tone,label)=>`<button class="panel kpi" ${jump(id)}><div class="ico ${tone}">${icon(id,21)}</div><span>${label}</span><b>${fmt(n)}</b></button>`;
+const findingTypes=[
+ ['riesgos_acceso','Riesgos de acceso','red',6],
+ ['revision_accesos','Revisión de accesos','orange',8],
+ ['optimizacion','Optimización','violet',4],
+ ['informacion_calidad','Información y calidad de datos','blue',3]
+];
+const attention=r=>r.requires_review==='True';
+const queue={requires_review:'True'};
+function reviewOrder(r){
+ if(!attention(r))return r.classification==='cobertura_parcial'?5:6;
+ if(r.category!=='riesgos_acceso')return findingTypes.findIndex(t=>t[0]===r.category)+1;
+ const person=people.get(r.subject);
+ return person&&(person.meta_type.toLowerCase()==='guest'||Number(person.inactive_days)>meta.days)?0:1;
+}
+function findingsPanel(){
+ const total=data[9].filter(attention).length;
+ const cards=findingTypes.map(([category,label,tone,i])=>{
+   const records=data[9].filter(r=>r.category===category);
+   const count=records.filter(attention).length;
+   return `<button class="bucket" ${jump(7,{category})}>
+     <span class="ico ${tone}">${icon(i,17)}</span><strong>${label}</strong>
+     <span><b>${fmt(count)}</b> para revisar</span>
+     ${records.length>count?`<small>${fmt(records.length-count)} registros adicionales</small>`:''}
+   </button>`;
+ }).join('');
+ return `<section class="panel overview">
+   <div class="spread wrap section"><button class="link" ${jump(7,queue)}><h2>Requieren revisión · ${fmt(total)}</h2>${icon(10,16)}</button>
+   <div class="flex wrap"><button class="link" ${jump(7,{classification:'informativo'})}>Informativos · ${fmt(data[9].filter(f=>f.classification==='informativo').length)}</button>
+   <button class="link" ${jump(7)}>Todos · ${fmt(data[9].length)}</button></div></div>
+   <div class="buckets">${cards}</div></section>`;
+}
 function home(){
  const users=data[1], dist=new Map();
  for(const r of users)dist.set(r.license,(dist.get(r.license)||0)+1);
@@ -846,18 +966,19 @@ function home(){
  });
  const counts=bands.map(b=>users.filter(r=>r._activity===b).length);
  const bars=bands.map((b,i)=>`<button class="bar" ${jump(1,{_activity:b})}><span>${b}</span><span class="track"><i style="width:${100*counts[i]/Math.max(...counts,1)}%;background:${i===bands.length-1?'#9aaac0':i===bands.length-2?'#e47c54':'#4275db'}"></i></span><b>${fmt(counts[i])}</b></button>`).join('');
- const items=revTypes.map((name,i)=>`<button class="spread review" ${jump(1,{_review:name})}><span class="flex"><span class="ico ${['orange','blue','violet','green'][i]}">${icon([16,1,4,6][i],17)}</span><strong>${['Sin acceso por más de '+meta.days+' días','Pendientes de activación','Con licencia y sin proyecto visible','Con rol o membresía administrativa probable'][i]}</strong></span><span class="flex"><span class="num">${fmt(users.filter(r=>matchReview(r,name)).length)}</span>${icon(9,16)}</span></button>`).join('');
+ const items=revTypes.map((name,i)=>`<button class="spread review" ${jump(1,{_review:name})}><span class="flex"><span class="ico ${['orange','blue','orange','violet','green'][i]}">${icon([16,1,7,4,6][i],17)}</span><strong>${['Sin acceso por más de '+meta.days+' días','Pendientes sin acceso registrado','Pendientes con acceso registrado','Con licencia y sin proyecto visible','Con rol o membresía administrativa probable'][i]}</strong></span><span class="flex"><span class="num">${fmt(users.filter(r=>matchReview(r,name)).length)}</span>${icon(9,16)}</span></button>`).join('');
  main.innerHTML=`<div class="spread title"><div><h1>Resumen general</h1><p>Inventario de accesos de la organización</p></div><button class="btn primary" ${jump(81)}>Revisar por proyecto ${icon(10,17)}</button></div>
  ${gaps?`<button class="notice" ${jump(7,{classification:'cobertura_parcial'})}>${icon(7)} Cobertura parcial · ${fmt(gaps)} incidencias de extracción. Revisar consultas ${icon(10)}</button>`:''}
  <div class="kpis">${kpi(1,users.length,'blue','Usuarios')}${kpi(2,data[2].length,'green','Proyectos')}${kpi(3,data[3].length,'violet','Grupos')}${kpi(5,data[7].length,'orange','Servicios')}</div>
+ ${findingsPanel()}
  <div class="charts"><section class="panel chart"><div class="spread"><h2>Distribución de licencias</h2><button class="link" ${jump(4)} aria-label="Ver licencias">${icon(10)}</button></div><p class="sub">Por tipo de licencia de usuario</p>
  <div class="chartBody"><div class="donut"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="48" fill="none" stroke="#edf2f8" stroke-width="17"/>${arcs}</svg><div class="center"><b>${fmt(users.length)}</b><small>Usuarios</small></div></div><div class="legend">${legend||'Sin datos visibles'}</div></div></section>
  <section class="panel chart"><div class="spread"><h2>Último acceso</h2><button class="link" ${jump(1)} aria-label="Ver actividad">${icon(10)}</button></div><p class="sub">Días desde el acceso a la organización</p><div class="chartBody"><div style="width:100%">${bars}</div></div></section></div>
- <section class="panel"><div class="spread section"><h2>Usuarios por revisar</h2><button class="link" ${jump(7)}>Ver hallazgos ${icon(10,16)}</button></div>${items}</section>`;
+ <section class="panel"><div class="spread section"><h2>Indicadores de usuarios</h2><button class="link" ${jump(7,queue)}>Ver casos para revisión ${icon(10,16)}</button></div>${items}</section>`;
 }
 // Vista: sección activa, tabla de origen, columnas visibles y filtros.
 const views={
- 1:[1,1,'Usuarios','Busca por nombre, correo, UPN o identificador. Selecciona una cuenta para abrir su ficha.','name ado_status license _projects last_org_access_utc inactive_days','ado_status license _activity _review'],
+ 1:[1,1,'Usuarios','Busca por nombre, correo, UPN o identificador. Selecciona una cuenta para abrir su ficha.','name ado_status activity_review last_org_access_utc inactive_days license _projects','ado_status activity_review license _activity _review'],
  2:[2,2,'Proyectos','Conteos de usuarios únicos por proyecto según las evidencias visibles.','project visibility state _users _groups _admins last_update_utc','visibility state'],
  3:[3,3,'Grupos','La clasificación de grupos locales por nombre es orientativa.','name project scope classification _members requires_ms_graph','project_id scope classification'],
  31:[3,4,'Grupos','Selecciona una relación para recorrer los grupos que la componen.','member_name group member_kind membership depth resolution','_target member_kind membership resolution'],
@@ -865,7 +986,7 @@ const views={
  41:[4,6,'Licencias','Una regla puede aparecer en varios proyectos. Valida su estado de aplicación.','group license project role_name status last_executed_utc','project_id status license'],
  5:[5,7,'Identidades de servicio','Las identidades administradas requieren confirmación en Microsoft Entra ID.','name kind origin application_id license last_org_access_utc','kind origin'],
  6:[6,8,'Permisos','Cada fila corresponde a una acción y una entrada de ACL. Solo se muestran los efectivos reportados.','subject_name category action explicit inherited effective_reported resource_token','category priority action explicit inherited effective_reported'],
- 7:[7,9,'Hallazgos','Candidatos a revisión e incidencias de cobertura. Verifica la evidencia antes de tomar decisiones.','code subject related detail classification','classification code'],
+ 7:[7,9,'Hallazgos','Los conteos son registros de la extracción. Selecciona una categoría para consultar todos sus registros.','code subject category related detail','category requires_review classification code'],
  8:[8,5,'Certificación por proyecto','Una fila por evidencia. La fecha corresponde al acceso a la organización.','name project group evidence resolution membership license last_org_access_utc','project_id normalized_role evidence resolution membership'],
  81:[8,5,'Certificación por proyecto','Una fila por cuenta y proyecto. Selecciona la cuenta para comparar asignaciones y rutas.','name project project_resolution _routes _admin license last_org_access_utc','project_id project_resolution license _admin']
 };
@@ -896,7 +1017,7 @@ const size=30;
 function menu(id){
  const group=views[id]?.[0]||0;
  $('nav').innerHTML=sections.map((name,i)=>(i===1?'<div class="label">INVENTARIO</div>':i===6?'<div class="label">REVISIÓN</div>':'')+
- `<button class="nav ${i===group?'active':''}" ${jump(i===8?81:i)} ${i===group?'aria-current="page"':''}>${icon(i)}${name}</button>`).join('');
+ `<button class="nav ${i===group?'active':''}" ${jump(i===8?81:i,i===7?queue:{})} ${i===group?'aria-current="page"':''}>${icon(i)}${name}</button>`).join('');
  $('side').classList.remove('open');
 }
 function failure(error){
@@ -930,6 +1051,7 @@ async function go(id,filters={},restore=null){
      return `<label>${title(k)}<select data-field="${k}"><option value="">Todos</option>${opts.map(v=>`<option value="${esc(JSON.stringify(v))}" ${state.filters[k]===v?'selected':''}>${esc(show(k,v))}</option>`).join('')}</select></label>`;
    }).join('');
    main.innerHTML=`<div class="spread title"><div><h1>${name}</h1><p>${desc}</p></div>${trail.length?`<button class="btn" id="back">${icon(18,16)} Volver</button>`:''}</div>
+   ${id===7?findingsPanel():''}
    ${tabs[section]?`<div class="tabs">${tabs[section].map(([v,t])=>`<button ${jump(v)} class="${v===id?'selected':''}">${t}</button>`).join('')}</div>`:''}
    <div class="panel"><div class="filters"><label class="search">Buscar<input type="search" id="query" autocomplete="off" placeholder="Buscar en esta vista…" value="${esc(state.q)}"></label>${choices}<button class="link" id="clear">Limpiar</button></div>
    <div class="stats spread"><span id="count" aria-live="polite"></span><button class="btn primary" id="export">${icon(12,16)} Exportar CSV</button></div><div class="scroll"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div><div id="pages" class="pager spread"></div></div>`;
@@ -960,12 +1082,12 @@ function filterRows(){
  $('export').disabled=!visible.length;
  page();
 }
-const pills='ado_status membership classification effective_reported explicit inherited resolution project_resolution state _admin'.split(' ');
+const pills='ado_status activity_review membership category classification effective_reported explicit inherited resolution project_resolution state _admin'.split(' ');
 function cell(r,k,i){
  const raw=r[k], fallback={name:r.email||r.principal_name||r.descriptor||r.user_id,subject_name:r.acl_descriptor,member_name:r.member_descriptor,project:r.project_id,group:r.group_descriptor||r.role};
  const v=raw??'', txt=esc(v===''?fallback[k]||'—':show(k,v));
- const sub=k==='name'?r.email||r.upn:k==='project'&&state.id===2?r.description:k==='group'&&state.id===31?r.project:'';
- const tone=['active','Allow','wellFormed','ruta_visible','directa','conciliado'].includes(v)?'green':['Deny','disabled','cobertura_parcial','proyecto_sin_identificar','asignacion_sin_ruta'].includes(v)?'red':['pending','pendingDisabled','Revisar','conciliar_entra','cobertura_insuficiente'].includes(v)?'orange':['indirecta','asignacion_no_heredada'].includes(v)?'violet':'';
+ const sub=k==='code'?display(r.classification):k==='name'?r.email||r.upn:k==='project'&&state.id===2?r.description:k==='group'&&state.id===31?r.project:'';
+ const tone=['active','activo_con_acceso','Allow','wellFormed','ruta_visible','directa','conciliado'].includes(v)?'green':['riesgos_acceso','Deny','deshabilitado','disabled','cobertura_parcial','proyecto_sin_identificar','asignacion_sin_ruta'].includes(v)?'red':['revision_accesos','pending','pendiente_con_acceso','activo_sin_acceso_reciente','pendingDisabled','Revisar','conciliar_entra','cobertura_insuficiente'].includes(v)?'orange':['indirecta','asignacion_no_heredada','optimizacion'].includes(v)?'violet':['informativo','informacion_calidad'].includes(v)?'blue':'';
  const body=i===0?`<button class="clip">${txt}</button>`:pills.includes(k)?`<span class="pill ${tone}">${txt}</span>`:k==='inactive_days'&&+v>meta.days?`<span class="pill orange">${txt}</span>`:txt;
  return `<td title="${esc((k==='resolution'||k==='project_resolution')&&reasons[v]||raw)}">${body}${sub?`<small>${esc(sub)}</small>`:''}</td>`;
 }
@@ -1011,12 +1133,15 @@ function inspect(n,r){
    body+=`<div class="flex wrap"><span class="pill blue">${esc(r.license||'Licencia sin dato')}</span><span class="pill">${esc(nice('ado_status',r.ado_status))}</span></div>`+
      prop('Correo',r.email)+prop('Nombre principal',r.principal_name)+prop('Origen de licencia',nice('license_assignment',r.license_assignment))+prop('Último acceso a la organización',dates(r.last_org_access_utc));
    if(n===1){
+     body+=prop('Estado y actividad',display(r.activity_review));
+     if(r.activity_review==='pendiente_con_acceso')body+='<p class="notice">Azure DevOps registra acceso a la organización aunque el estado figure como pendiente. La fecha puede reflejar uso indirecto.</p>';
+     if(r.activity_review==='pendiente_activacion')body+='<p>La API no informa una fecha de acceso. Verifica la identidad antes de tomar decisiones.</p>';
      body+=prop('Días sin acceso',r.inactive_days)+prop('Estado en Entra','Sin consultar');
      body+=block('Accesos por proyecto',byUser.get(id)||[],accessLine,8,{_user:id});
    }
    if(r.descriptor)body+=block('Rutas de membresía',memberOf.get(id)||[],relation,31,{_from:id});
-   const findings=review.get(id)||[];
-   if(findings.length)body+=block('Hallazgos',findings,f=>`<strong>${esc(display(f.code))}</strong>${esc(named(f.related))}${f.detail.includes(' > ')?route(f.detail):`<small>${esc(f.detail)}</small>`}`,7,{subject:id});
+   const findings=(review.get(id)||[]).filter(attention);
+   if(findings.length)body+=block('Para revisar',findings,f=>`<strong>${esc(display(f.code))}</strong>${esc(named(f.related))}${f.detail.includes(' > ')?route(f.detail):`<small>${esc(f.detail)}</small>`}`,7,{subject:id,...queue});
  }
  if(n===2){
    const rows=byProject.get(r.project_id)||[];
@@ -1045,7 +1170,11 @@ function inspect(n,r){
    body+=block('Evidencias de este proyecto',rows,accessLine,8,{_user:id,project_id:projectKey(r)});
  }
  if(n===4)body+=relation(r);
- if(n===9)body+=prop('Sujeto',named(r.subject))+prop('Relacionado',named(r.related))+route(r.detail.includes(' > ')?r.detail:'');
+ if(n===9){
+   body+='<p class="pill">'+esc(display(r.category))+'</p>'+prop('Requiere revisión',display(r.requires_review))+prop('Sujeto',named(r.subject))+prop('Relacionado',named(r.related))+prop('Detalle',r.detail)+route(r.detail.includes(' > ')?r.detail:'');
+   if(['membresia_administrativa_probable','membresia_directa'].includes(r.code))body+=linkTo(31,{_from:r.subject,_target:r.related},'Ver rutas a este grupo');
+   if(r.code==='permiso_individual_sensible')body+=linkTo(6,{_owner:r.subject,resource_token:r.related,priority:'True',explicit:'Allow'},'Ver permisos explícitos');
+ }
  if(n===9&&['asignacion_sin_ruta','conciliar_acceso_entra','proyecto_sin_identificar'].includes(r.code)){
    const project_id=r.code==='proyecto_sin_identificar'?(r.related?'nombre:'+r.related:''):r.related;
    body+=linkTo(8,{_user:r.subject,project_id},'Revisar evidencias');
@@ -1098,7 +1227,7 @@ async function start(){
  gaps=data[9].filter(f=>f.classification==='cobertura_parcial').length;
  $('coverage').className='pill '+(gaps?'orange':'green');
  $('coverage').innerHTML=gaps?icon(7,14)+'Cobertura parcial':icon(17,15)+'Sin errores de consulta';
- $('coverage').onclick=()=>go(7,gaps?{classification:'cobertura_parcial'}:{});
+ $('coverage').onclick=()=>go(7,gaps?{classification:'cobertura_parcial'}:queue);
  go(0);
 }
 start().catch(failure);
