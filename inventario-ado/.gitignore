@@ -1,0 +1,6 @@
+# Reportes privados generados por el inventario
+output/
+*.csv
+dashboard.html
+__pycache__/
+.env

@@ -2,6 +2,10 @@
 
 Templates centralizadas de CI/CD para apps .NET y .NET Framework, APIs Node/Express y fronts React desplegados en IIS, más los flujos de base de datos (SQL). La idea es que vivan en un repo central de Azure DevOps (`DevOps/pipeline-templates`) y que cada app solo tenga un `azure-pipelines.yml` corto que las consume con `extends`.
 
+## Inventario de accesos
+
+[Inventario de Azure DevOps](inventario-ado/README.md) consulta los accesos de una organización en modo de solo lectura y genera nueve CSV y un panel HTML local. La carpeta incluye un [ejemplo con datos ficticios](inventario-ado/dashboard_ejemplo.html) para descargar y abrir en el navegador. Guarda los reportes reales fuera del repositorio.
+
 ## Estructura
 
 ```
