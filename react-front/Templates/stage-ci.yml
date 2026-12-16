@@ -99,9 +99,17 @@ parameters:
     type: stepList
     default: []
 
+  # Variable group con las variables Env.* para el .env. Vacío = sin .env generado.
+  - name: variableGroupEnv
+    type: string
+    default: ''
+
 stages:
   - stage: CI
     displayName: 'CI — Build, Test, SCA & Fortify Package'
+    ${{ if ne(parameters.variableGroupEnv, '') }}:
+      variables:
+        - group: ${{ parameters.variableGroupEnv }}
     pool:
       vmImage: ${{ parameters.vmImage }}
     jobs:

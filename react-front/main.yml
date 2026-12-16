@@ -180,6 +180,8 @@ stages:
       fortifyBuildId: ${{ parameters.fortifyBuildId }}
       preBuildSteps: ${{ parameters.preBuildSteps }}
       prePublishSteps: ${{ parameters.postBuildSteps }}
+      # Las variables Env.* del variable group del CD van al .env antes del build.
+      variableGroupEnv: ${{ coalesce(parameters.variableGroupCD, format('vg-{0}-cd-{1}', parameters.appName, parameters.environment)) }}
 
   - template: Templates/stage-cd.yml
     parameters:

@@ -95,6 +95,12 @@ parameters:
     type: string
     default: 'succeeded()'
 
+  # Variables Env.* secretas (candado) que deben ir al .env, por nombre sin el
+  # prefijo (ej. ['DB_PASSWORD']). Las no secretas se detectan solas.
+  - name: envSecrets
+    type: object
+    default: []
+
   - name: preDeploySteps
     type: stepList
     default: []
@@ -142,5 +148,6 @@ stages:
                     snykApiWebTimeoutMinutes: ${{ parameters.snykApiWebTimeoutMinutes }}
                     snykApiWebSeverityThreshold: ${{ parameters.snykApiWebSeverityThreshold }}
                     snykApiWebFailOnIssues: ${{ parameters.snykApiWebFailOnIssues }}
+                    envSecrets: ${{ parameters.envSecrets }}
                     preDeploySteps: ${{ parameters.preDeploySteps }}
                     postDeploySteps: ${{ parameters.postDeploySteps }}

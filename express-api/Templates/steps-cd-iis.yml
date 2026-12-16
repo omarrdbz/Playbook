@@ -78,6 +78,12 @@ parameters:
     type: boolean
     default: false
 
+  # Variables Env.* secretas (candado) que deben ir al .env, por nombre sin el
+  # prefijo (ej. ['DB_PASSWORD']). Las no secretas se detectan solas.
+  - name: envSecrets
+    type: object
+    default: []
+
   - name: preDeploySteps
     type: stepList
     default: []
@@ -102,40 +108,12 @@ steps:
       artifactName: ${{ parameters.artifactName }}
 
   # ==============================================================================
-  # PASO 2: Creación de .ENV
+  # PASO 2: .env desde las variables Env.* del variable group
   # ==============================================================================
-  - task: PowerShell@2
-    displayName: '📝 Generar .env'
-    inputs:
-        targetType: inline
-        script: |
-            # Los valores llegan por env (no por macro en el script) para que PowerShell
-            # no interprete caracteres como $ o " dentro de las contraseñas.
-            $vars = [ordered]@{
-                DB_USER     = $env:DB_USER
-                DB_PASSWORD = $env:DB_PASSWORD
-                DB_SERVER   = $env:DB_SERVER
-                DB_DATABASE = $env:DB_DATABASE
-            }
-
-            foreach ($key in $vars.Keys) {
-                $value = $vars[$key]
-                if ([string]::IsNullOrWhiteSpace($value) -or $value.StartsWith('$(')) {
-                    throw "La variable '$key' no está definida en el Variable Group."
-                }
-                # Comillas simples: dotenv toma el valor literal. Por eso no puede contener '.
-                if ($value.Contains("'")) {
-                    throw "La variable '$key' contiene una comilla simple, no se puede escribir en el .env."
-                }
-            }
-
-            $lines = foreach ($key in $vars.Keys) { "$key='$($vars[$key])'" }
-            $lines | Set-Content -Path "$(Pipeline.Workspace)\${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)\.env"
-    env:
-        DB_USER: $(DB_USER)
-        DB_PASSWORD: $(DB_PASSWORD)
-        DB_SERVER: $(DB_SERVER)
-        DB_DATABASE: $(DB_DATABASE)
+  - template: steps-dotenv.yml
+    parameters:
+      targetDirectory: '$(Pipeline.Workspace)\${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
+      secretNames: ${{ parameters.envSecrets }}
 
   # ==============================================================================
   # EXTENSIÓN: preDeploySteps — después de validar el artefacto, antes del backup y el deploy

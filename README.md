@@ -70,7 +70,7 @@ extends:
 | `transformAppSettings` (.NET) | `true` | `false` si appsettings.json no tiene variables que sustituir; si no, FileTransform falla con "Changes are already present in the package". |
 | `transformWebConfig` (.NET Framework) | `true` | Lo mismo para Web.config (appSettings, connectionStrings y configSections). |
 
-Cada stack agrega los suyos: `projectPath`, `dotnetVersion` y `nugetConfigPath` en .NET; `targetFramework` (4.7, 4.7.1, 4.7.2, 4.8 o 4.8.1), `solutionPath`, `projectPath` y `nugetConfigPath` en .NET Framework; `nodeVersion`, `packageManager`, `buildScript` y `outputFolder` (front) en JS, y en el front `workingDirectory` si el `package.json` está en una subcarpeta del repo. La API también necesita `DB_USER`, `DB_PASSWORD`, `DB_SERVER` y `DB_DATABASE` en el variable group del CD.
+Cada stack agrega los suyos: `projectPath`, `dotnetVersion` y `nugetConfigPath` en .NET; `targetFramework` (4.7, 4.7.1, 4.7.2, 4.8 o 4.8.1), `solutionPath`, `projectPath` y `nugetConfigPath` en .NET Framework; `nodeVersion`, `packageManager`, `buildScript` y `outputFolder` (front) en JS, y en el front `workingDirectory` si el `package.json` está en una subcarpeta del repo.
 
 ## .NET Framework
 
@@ -96,6 +96,22 @@ Requisitos:
 - El health check acepta cualquier respuesta menor a 500, así que el 403 que devuelve el bloqueo no lo hace fallar.
 - `preDeploySteps` y `postDeploySteps` corren en los dos deploys.
 - Si se rechaza la aprobación, el sitio queda restringido con la versión nueva: correr el rollback para volver a la anterior.
+
+## Archivo .env (API y front)
+
+El `.env` se arma con las variables del variable group del CD que empiezan con `Env.`. Cada `Env.NOMBRE` se vuelve una línea `NOMBRE=valor`:
+
+| Variable group | `.env` |
+|---|---|
+| `Env.DB_USER = admin` | `DB_USER=admin` |
+| `Env.DB_SERVER = srv01` | `DB_SERVER=srv01` |
+
+- Si hay al menos una variable `Env.*`, el `.env` se crea o se sobrescribe completo. Si no hay ninguna, el `.env` que traiga el repo se deja como está.
+- **API:** se escribe en la raíz del artefacto durante el CD, después de validar la integridad.
+- **Front:** se escribe en `workingDirectory` durante el CI, antes del build, porque React incorpora las variables al compilar. Todo lo que va al `.env` del front queda visible en el JavaScript publicado: no poner secretos ahí.
+- Azure DevOps entrega los nombres en mayúsculas (`Env.User` → `USER`), así que conviene nombrarlas ya en mayúsculas.
+- Las variables secretas (candado) no se detectan solas: en la API se listan en `envSecrets`, sin el prefijo (ej. `envSecrets: ['DB_PASSWORD']` para `Env.DB_PASSWORD`).
+- Valores con espacios o caracteres especiales se escriben entre comillas simples; no se permiten comillas simples ni saltos de línea dentro del valor.
 
 ## Gates fijos
 

@@ -44,6 +44,11 @@ extends:
     appName: 'miapp-api'
     artifactName: 'MiAppApi'
 
+    # .env: se genera con las variables Env.* del variable group del CD
+    # (Env.DB_USER → DB_USER). Las secretas se declaran aquí por nombre:
+    # envSecrets:
+    #   - DB_PASSWORD
+
     # Puntos de extensión opcionales (no se permiten checkout, download,
     # publish, template ni tareas de artefactos):
     # preBuildSteps:

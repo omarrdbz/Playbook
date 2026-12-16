@@ -124,6 +124,13 @@ parameters:
     type: boolean
     default: false
 
+  # --- .env ---------------------------------------------------------------------
+  # El .env se arma con las variables Env.* del variable group del CD
+  # (Env.DB_USER → DB_USER). Las secretas se listan aquí, sin el prefijo.
+  - name: envSecrets
+    type: object
+    default: []
+
   # --- Puntos de extensión (validados por Templates/steps-extension.yml) --------
   # Después del restore, antes del build
   - name: preBuildSteps
@@ -180,5 +187,6 @@ stages:
       healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
       healthCheckRetries: ${{ parameters.healthCheckRetries }}
       enableAutoRollback: ${{ parameters.enableAutoRollback }}
+      envSecrets: ${{ parameters.envSecrets }}
       preDeploySteps: ${{ parameters.preDeploySteps }}
       postDeploySteps: ${{ parameters.postDeploySteps }}

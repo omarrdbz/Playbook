@@ -1,0 +1,87 @@
+# ==============================================================================
+# .ENV DINÁMICO DESDE EL VARIABLE GROUP
+# ==============================================================================
+# Toma las variables con prefijo "Env." de los variable groups del stage y
+# escribe <targetDirectory>/.env con una línea KEY=valor por cada una:
+#
+#   Env.DB_USER   = admin    →   DB_USER=admin
+#   Env.DB_SERVER = srv01    →   DB_SERVER=srv01
+#
+# - Si hay al menos una variable Env.*, el .env se crea o se sobrescribe completo.
+# - Si no hay ninguna, el .env que exista se deja como está.
+#
+# Azure DevOps entrega las variables al script en mayúsculas (Env.User → USER),
+# así que el nombre de la clave en el .env queda en mayúsculas.
+#
+# Las variables secretas (candado) no llegan solas al script: se declaran por
+# nombre en secretNames (ej. ['DB_PASSWORD'] para Env.DB_PASSWORD).
+# ==============================================================================
+
+parameters:
+  - name: targetDirectory
+    type: string
+
+  # Nombres (sin el prefijo Env.) de las variables Env.* marcadas como secretas.
+  - name: secretNames
+    type: object
+    default: []
+
+steps:
+  - powershell: |
+      $ErrorActionPreference = 'Stop'
+      $targetDirectory = '${{ parameters.targetDirectory }}'
+      $envFile = Join-Path $targetDirectory '.env'
+
+      # Los valores se leen de variables de entorno (no por macro dentro del script)
+      # para que PowerShell no interprete $ o comillas de las contraseñas.
+      $vars = [ordered]@{}
+      Get-ChildItem env: |
+          Where-Object { $_.Name -like 'ENV_*' } |
+          Sort-Object Name |
+          ForEach-Object { $vars[$_.Name.Substring(4).ToUpperInvariant()] = $_.Value }
+
+      if ($vars.Count -eq 0) {
+          if (Test-Path -LiteralPath $envFile) {
+              Write-Host "El variable group no tiene variables Env.*; se conserva el .env existente."
+          }
+          else {
+              Write-Host "El variable group no tiene variables Env.*; no se genera .env."
+          }
+          exit 0
+      }
+
+      if (-not (Test-Path -LiteralPath $targetDirectory -PathType Container)) {
+          throw "No existe la carpeta destino del .env: $targetDirectory"
+      }
+
+      $lines = foreach ($key in $vars.Keys) {
+          $value = $vars[$key]
+          # Un secreto declarado que no existe queda como el texto literal $(Env.NOMBRE).
+          if ($value -match '^\$\(Env\..+\)$') {
+              throw "La variable secreta 'Env.$key' está declarada pero no existe en el variable group."
+          }
+          if ($value -match "[`r`n]") {
+              throw "La variable 'Env.$key' tiene saltos de línea; no se puede escribir en el .env."
+          }
+          if ($value -match '^[A-Za-z0-9_\-\.:/@,+]*$') {
+              "$key=$value"
+          }
+          elseif (-not $value.Contains("'")) {
+              # Comillas simples: dotenv toma el valor literal (sin expandir $ ni #).
+              "$key='$value'"
+          }
+          else {
+              throw "La variable 'Env.$key' contiene una comilla simple; no se puede escribir en el .env."
+          }
+      }
+
+      $action = if (Test-Path -LiteralPath $envFile) { 'sobrescrito' } else { 'creado' }
+      [System.IO.File]::WriteAllText($envFile, (($lines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+
+      Write-Host ".env $action en $envFile con $($vars.Count) variable(s):"
+      $vars.Keys | ForEach-Object { Write-Host "  $_" }
+    displayName: '📝 Generar .env desde el variable group'
+    ${{ if ne(length(parameters.secretNames), 0) }}:
+      env:
+        ${{ each name in parameters.secretNames }}:
+          ENV_${{ upper(name) }}: $(Env.${{ name }})
