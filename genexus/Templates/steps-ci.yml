@@ -1,0 +1,94 @@
+# ==============================================================================
+# CI — GeneXus (aplicación precompilada)
+# ==============================================================================
+# No compila: la salida de GeneXus la generan los desarrolladores y viene
+# versionada en el repo. Aquí solo se copia sin lo que no se despliega, se
+# registra la integridad y la procedencia, y se publica el artefacto que
+# consume el CD.
+# ==============================================================================
+
+parameters:
+  - name: artifactName
+    type: string
+    default: 'WebApp'
+
+  # Carpeta del repo con la salida compilada. Vacío = raíz del repo.
+  - name: sourceFolder
+    type: string
+    default: ''
+
+  # Qué entra al artefacto, en la sintaxis de Contents de CopyFiles (relativo a
+  # sourceFolder): ** incluye todo y cada !patrón excluye. CopyFiles también
+  # copia lo que empieza con punto, por eso se excluye .git.
+  - name: packageContents
+    type: string
+    default: |
+      **
+      !.git/**
+      !**/.git/**
+      !**/.gitignore
+      !**/.gitattributes
+      !**/Pipelines/**
+      !**/*.yml
+      !**/tests/**
+      !**/docs/**
+
+  - name: prePublishSteps
+    type: stepList
+    default: []
+
+steps:
+  # ==============================================================================
+  # PASO 1: Checkout del repositorio
+  # ==============================================================================
+  - checkout: self
+    clean: true
+    fetchDepth: 1
+
+  # ==============================================================================
+  # PASO 2: Copia sin archivos innecesarios
+  # ==============================================================================
+  - task: CopyFiles@2
+    displayName: '📦 Copiar salida compilada (sin archivos innecesarios)'
+    inputs:
+      SourceFolder: '$(Build.SourcesDirectory)/${{ parameters.sourceFolder }}'
+      Contents: ${{ parameters.packageContents }}
+      TargetFolder: '$(Build.ArtifactStagingDirectory)/app'
+      CleanTargetFolder: true
+
+  - powershell: |
+      $app = '$(Build.ArtifactStagingDirectory)\app'
+      $files = @(Get-ChildItem -LiteralPath $app -Recurse -File -Force -ErrorAction SilentlyContinue)
+      if ($files.Count -eq 0) {
+        throw "No quedó ningún archivo para el artefacto. Revisar sourceFolder y packageContents."
+      }
+      if (-not (Test-Path (Join-Path $app 'Web.config'))) {
+        Write-Host "##vso[task.logissue type=warning]No hay Web.config en la raíz del artefacto. Revisar sourceFolder."
+      }
+      $size = ($files | Measure-Object -Property Length -Sum).Sum / 1MB
+      Write-Host "Archivos en el artefacto: $($files.Count) ($([math]::Round($size, 2)) MB)"
+    displayName: '🔍 Validar contenido del artefacto'
+
+  # ==============================================================================
+  # PASO 3: Steps adicionales
+  # ==============================================================================
+  - template: steps-extension.yml
+    parameters:
+      extensionPoint: prePublishSteps
+      steps: ${{ parameters.prePublishSteps }}
+
+  # ==============================================================================
+  # PASO 4: Metadata e integridad del artefacto
+  # ==============================================================================
+  - template: steps-artifact-integrity-ci.yml
+    parameters:
+      artifactName: ${{ parameters.artifactName }}
+      artifactPath: '$(Build.ArtifactStagingDirectory)\app'
+      technology: 'genexus-precompiled'
+
+  # ==============================================================================
+  # PASO 5: Publicación del artefacto
+  # ==============================================================================
+  - publish: '$(Build.ArtifactStagingDirectory)\app'
+    artifact: '${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)'
+    displayName: 'Publicar contenido compilado'

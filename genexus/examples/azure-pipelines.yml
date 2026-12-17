@@ -1,0 +1,77 @@
+# ==============================================================================
+# EJEMPLO — azure-pipelines.yml para el repo de la aplicación GeneXus
+# ==============================================================================
+# Copiar en la raíz del repo de la app. Toda la lógica vive en el repo central
+# DevOps/pipeline-templates; aquí solo van los datos de la app.
+# Cambiar de versión de las templates = cambiar el tag en `ref`.
+#
+# El repo contiene la salida que los desarrolladores compilan en sus equipos.
+# El pipeline se dispara al versionar una nueva compilación en main.
+# ==============================================================================
+
+name: '$(Date:yyyyMMdd).$(Rev:r)'
+
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    exclude:
+      - '**/*.md'
+      - '**/*.yml'
+      - '**/*.xlsx'
+      - '**/.gitignore'
+
+pr: none
+
+# Ambiente al lanzar el pipeline a mano. El trigger de main usa el default.
+parameters:
+  - name: environment
+    displayName: 'Ambiente'
+    type: string
+    default: 'prod'
+    values:
+      - dev
+      - staging
+      - prod
+
+resources:
+  repositories:
+    - repository: templates
+      type: git
+      name: DevOps/pipeline-templates
+      ref: refs/tags/v1.0.0
+
+extends:
+  template: genexus/main.yml@templates
+  parameters:
+    environment: ${{ parameters.environment }}
+    appName: 'miapp-gx'
+    artifactName: 'MiAppGx'
+    # sourceFolder: 'web'           # si la salida compilada no está en la raíz del repo
+    # transformWebConfig: false     # si Web.config no tiene variables que sustituir
+    # enableUatRestriction: true    # deploy restringido por IP → aprobación UAT → deploy abierto
+
+    # Lista completa de lo que entra al artefacto (reemplaza el default):
+    # packageContents: |
+    #   **
+    #   !.git/**
+    #   !**/.git/**
+    #   !**/.gitignore
+    #   !**/.gitattributes
+    #   !**/Pipelines/**
+    #   !**/*.yml
+    #   !**/*.xlsx
+    #   !**/tests/**
+    #   !**/docs/**
+
+    # Rutas del sitio que el deploy no copia ni borra:
+    # deploySkipPaths:
+    #   - 'PublicTempStorage'
+    #   - 'App_Data/logs'
+
+    # Puntos de extensión opcionales (no se permiten checkout, download,
+    # publish, template ni tareas de artefactos):
+    # postBuildSteps: []
+    # preDeploySteps: []
+    # postDeploySteps: []

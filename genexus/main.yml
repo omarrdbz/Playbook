@@ -1,0 +1,235 @@
+# ==============================================================================
+# ENTRADA ÚNICA — GeneXus (aplicación precompilada + CD a IIS)
+# ==============================================================================
+# No hay servidor GeneXus ni build en el pipeline: los desarrolladores compilan
+# en sus equipos y versionan la salida en el repo. El CI toma esos archivos,
+# quita lo que no se despliega (flujos, documentación, etc.), calcula la
+# integridad y la procedencia, y publica el artefacto. El CD es el mismo de
+# .NET Framework (Web Deploy a IIS, transformación de Web.config, backup,
+# health check y liberación UAT opcional).
+#
+# El repo de la aplicación consume esta template con `extends`
+# (ver genexus/examples/azure-pipelines.yml). En los environments de prod se
+# exige con un check "Required template".
+# ==============================================================================
+
+parameters:
+  # --- Ambiente -----------------------------------------------------------------
+  # dev, staging o prod. Define variable groups, pool, environment de ADO y ruta de backups.
+  - name: environment
+    type: string
+    values:
+      - dev
+      - staging
+      - prod
+
+  # Nombre corto de la app para las convenciones de nombres (ej. 'miapp-gx').
+  - name: appName
+    type: string
+
+  # Nombre del artefacto y del sitio en logs (ej. 'MiAppGx').
+  - name: artifactName
+    type: string
+
+  # Vacío = vg-<appName>-cd-<environment>
+  - name: variableGroupCD
+    type: string
+    default: ''
+
+  # Vacío = vg-<appName>-secrets-<environment>
+  - name: variableGroupSecrets
+    type: string
+    default: ''
+
+  # Vacío = <ENVIRONMENT>_<artifactName> (ej. PROD_MiAppGx)
+  - name: adoEnvironment
+    type: string
+    default: ''
+
+  # Vacío = el pool que corresponde en poolByEnvironment
+  - name: pool
+    type: string
+    default: ''
+
+  - name: poolByEnvironment
+    type: object
+    default:
+      dev: 'Pool-Dummy-DEV'
+      staging: 'Pool-Dummy-QA'
+      prod: 'Pool-Dummy-PRD'
+
+  # Vacío = C:\deploy-backups\<artifactName>\<ENVIRONMENT>
+  - name: backupPath
+    type: string
+    default: ''
+
+  # --- CI -----------------------------------------------------------------------
+  # Carpeta del repo con la salida compilada. Vacío = raíz del repo.
+  - name: sourceFolder
+    type: string
+    default: ''
+
+  # Qué entra al artefacto, en la sintaxis de Contents de CopyFiles (relativo a
+  # sourceFolder): ** incluye todo y cada !patrón excluye. Al cambiarlo se
+  # reemplaza completo: conservar ** y las exclusiones de .git y de los flujos.
+  - name: packageContents
+    type: string
+    default: |
+      **
+      !.git/**
+      !**/.git/**
+      !**/.gitignore
+      !**/.gitattributes
+      !**/Pipelines/**
+      !**/*.yml
+      !**/tests/**
+      !**/docs/**
+
+  # --- CD -----------------------------------------------------------------------
+  # Vacío = variable DeployServer del variable group
+  - name: deployServer
+    type: string
+    default: ''
+
+  # Rutas o archivos del sitio que Web Deploy no toca (ni copia ni borra),
+  # relativas a la raíz del sitio; * es comodín dentro de un nombre.
+  # Ej.: ['uploads', 'App_Data/logs', 'logs/*.log']
+  - name: deploySkipPaths
+    type: object
+    default: []
+
+  - name: healthCheckEndpoint
+    type: string
+    default: ''
+
+  - name: healthCheckRetries
+    type: number
+    default: 6
+
+  - name: enableAutoRollback
+    type: boolean
+    default: false
+
+  # false si la app no tiene variables que sustituir en Web.config
+  - name: transformWebConfig
+    type: boolean
+    default: true
+
+  # Liberación con aprobación de usuarios (UAT) en tres stages:
+  #   1. Deploy restringido: Web.config con <ipSecurity>, solo entran las IPs de
+  #      MaintenanceAllowedIPs. Environment <ENVIRONMENT>_<artifactName>_RESTRICTED.
+  #   2. Aprobación de los usuarios en el environment <ENVIRONMENT>_<artifactName>_UAT.
+  #   3. Deploy normal (sin restricción y sin nuevo backup) en el environment de siempre.
+  - name: enableUatRestriction
+    type: boolean
+    default: false
+
+  # Vacío = vg-<appName>-uat-<environment>. Debe tener la variable MaintenanceAllowedIPs
+  # (IPs separadas por coma; rangos como IP/SubnetMask).
+  - name: variableGroupUAT
+    type: string
+    default: ''
+
+  # --- Puntos de extensión (validados por Templates/steps-extension.yml) --------
+  # Después de copiar y limpiar los archivos, antes de calcular el hash
+  - name: postBuildSteps
+    type: stepList
+    default: []
+
+  # Después de validar la integridad del artefacto, antes del backup y el deploy
+  - name: preDeploySteps
+    type: stepList
+    default: []
+
+  # Después del health check
+  - name: postDeploySteps
+    type: stepList
+    default: []
+
+stages:
+  - template: Templates/stage-ci.yml
+    parameters:
+      artifactName: ${{ parameters.artifactName }}
+      sourceFolder: ${{ parameters.sourceFolder }}
+      packageContents: ${{ parameters.packageContents }}
+      prePublishSteps: ${{ parameters.postBuildSteps }}
+
+  - ${{ if eq(parameters.enableUatRestriction, false) }}:
+    - template: Templates/stage-cd.yml
+      parameters:
+        environment: ${{ coalesce(parameters.adoEnvironment, format('{0}_{1}', upper(parameters.environment), parameters.artifactName)) }}
+        pool: ${{ coalesce(parameters.pool, parameters.poolByEnvironment[parameters.environment]) }}
+        variableGroupCD: ${{ coalesce(parameters.variableGroupCD, format('vg-{0}-cd-{1}', parameters.appName, parameters.environment)) }}
+        variableGroupSecrets: ${{ coalesce(parameters.variableGroupSecrets, format('vg-{0}-secrets-{1}', parameters.appName, parameters.environment)) }}
+        artifactName: ${{ parameters.artifactName }}
+        deployServer: ${{ parameters.deployServer }}
+        backupPath: ${{ coalesce(parameters.backupPath, format('C:\deploy-backups\{0}\{1}', parameters.artifactName, upper(parameters.environment))) }}
+        deploySkipPaths: ${{ parameters.deploySkipPaths }}
+        healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
+        healthCheckRetries: ${{ parameters.healthCheckRetries }}
+        enableAutoRollback: ${{ parameters.enableAutoRollback }}
+        preDeploySteps: ${{ parameters.preDeploySteps }}
+        postDeploySteps: ${{ parameters.postDeploySteps }}
+        transformWebConfig: ${{ parameters.transformWebConfig }}
+
+  - ${{ if eq(parameters.enableUatRestriction, true) }}:
+    # 1. Deploy restringido por IP (con backup)
+    - template: Templates/stage-cd.yml
+      parameters:
+        environment: ${{ format('{0}_RESTRICTED', coalesce(parameters.adoEnvironment, format('{0}_{1}', upper(parameters.environment), parameters.artifactName))) }}
+        pool: ${{ coalesce(parameters.pool, parameters.poolByEnvironment[parameters.environment]) }}
+        variableGroupCD: ${{ coalesce(parameters.variableGroupCD, format('vg-{0}-cd-{1}', parameters.appName, parameters.environment)) }}
+        variableGroupSecrets: ${{ coalesce(parameters.variableGroupSecrets, format('vg-{0}-secrets-{1}', parameters.appName, parameters.environment)) }}
+        artifactName: ${{ parameters.artifactName }}
+        deployServer: ${{ parameters.deployServer }}
+        backupPath: ${{ coalesce(parameters.backupPath, format('C:\deploy-backups\{0}\{1}', parameters.artifactName, upper(parameters.environment))) }}
+        deploySkipPaths: ${{ parameters.deploySkipPaths }}
+        healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
+        healthCheckRetries: ${{ parameters.healthCheckRetries }}
+        enableAutoRollback: ${{ parameters.enableAutoRollback }}
+        preDeploySteps: ${{ parameters.preDeploySteps }}
+        postDeploySteps: ${{ parameters.postDeploySteps }}
+        transformWebConfig: ${{ parameters.transformWebConfig }}
+        uatMode: true
+        createBackup: true
+        variableGroupUAT: ${{ coalesce(parameters.variableGroupUAT, format('vg-{0}-uat-{1}', parameters.appName, parameters.environment)) }}
+
+    # 2. Aprobación de los usuarios (configurar Approvals en este environment)
+    - stage: UAT_Approval
+      displayName: 'Aprobación UAT'
+      dependsOn: ${{ format('CD_{0}_RESTRICTED', coalesce(parameters.adoEnvironment, format('{0}_{1}', upper(parameters.environment), parameters.artifactName))) }}
+      pool:
+        name: ${{ coalesce(parameters.pool, parameters.poolByEnvironment[parameters.environment]) }}
+      jobs:
+        - deployment: WaitForApproval
+          displayName: 'Aprobación UAT'
+          environment: ${{ format('{0}_UAT', coalesce(parameters.adoEnvironment, format('{0}_{1}', upper(parameters.environment), parameters.artifactName))) }}
+          strategy:
+            runOnce:
+              deploy:
+                steps:
+                  - checkout: none
+                  - download: none
+                  - script: echo "UAT aprobado"
+                    displayName: '✅ UAT aprobado'
+
+    # 3. Deploy sin restricción; el punto de rollback es el backup del paso 1
+    - template: Templates/stage-cd.yml
+      parameters:
+        environment: ${{ coalesce(parameters.adoEnvironment, format('{0}_{1}', upper(parameters.environment), parameters.artifactName)) }}
+        dependsOn: UAT_Approval
+        pool: ${{ coalesce(parameters.pool, parameters.poolByEnvironment[parameters.environment]) }}
+        variableGroupCD: ${{ coalesce(parameters.variableGroupCD, format('vg-{0}-cd-{1}', parameters.appName, parameters.environment)) }}
+        variableGroupSecrets: ${{ coalesce(parameters.variableGroupSecrets, format('vg-{0}-secrets-{1}', parameters.appName, parameters.environment)) }}
+        artifactName: ${{ parameters.artifactName }}
+        deployServer: ${{ parameters.deployServer }}
+        backupPath: ${{ coalesce(parameters.backupPath, format('C:\deploy-backups\{0}\{1}', parameters.artifactName, upper(parameters.environment))) }}
+        deploySkipPaths: ${{ parameters.deploySkipPaths }}
+        healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
+        healthCheckRetries: ${{ parameters.healthCheckRetries }}
+        enableAutoRollback: ${{ parameters.enableAutoRollback }}
+        preDeploySteps: ${{ parameters.preDeploySteps }}
+        postDeploySteps: ${{ parameters.postDeploySteps }}
+        transformWebConfig: ${{ parameters.transformWebConfig }}
+        uatMode: false
+        createBackup: false

@@ -47,6 +47,11 @@ extends:
     projectPath: 'Contoso.MiApp.Web/Contoso.MiApp.Web.csproj'
     # transformAppSettings: false   # si appsettings.json no tiene variables que sustituir
 
+    # Rutas del sitio que el deploy no copia ni borra:
+    # deploySkipPaths:
+    #   - 'uploads'
+    #   - 'App_Data/logs'
+
     # Puntos de extensión opcionales (no se permiten checkout, download,
     # publish, template ni tareas de artefactos):
     # preBuildSteps:

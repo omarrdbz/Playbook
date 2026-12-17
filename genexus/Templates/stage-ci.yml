@@ -1,0 +1,47 @@
+parameters:
+  - name: vmImage
+    type: string
+    default: 'windows-latest'
+
+  - name: artifactName
+    type: string
+    default: 'WebApp'
+
+  # Carpeta del repo con la salida compilada. Vacío = raíz del repo.
+  - name: sourceFolder
+    type: string
+    default: ''
+
+  # Qué entra al artefacto (ver steps-ci.yml)
+  - name: packageContents
+    type: string
+    default: |
+      **
+      !.git/**
+      !**/.git/**
+      !**/.gitignore
+      !**/.gitattributes
+      !**/Pipelines/**
+      !**/*.yml
+      !**/tests/**
+      !**/docs/**
+
+  - name: prePublishSteps
+    type: stepList
+    default: []
+
+stages:
+  - stage: CI
+    displayName: 'CI - GeneXus Package'
+    pool:
+      vmImage: ${{ parameters.vmImage }}
+    jobs:
+      - job: Package
+        displayName: 'Package & Publish Artifacts'
+        steps:
+          - template: steps-ci.yml
+            parameters:
+              artifactName: ${{ parameters.artifactName }}
+              sourceFolder: ${{ parameters.sourceFolder }}
+              packageContents: ${{ parameters.packageContents }}
+              prePublishSteps: ${{ parameters.prePublishSteps }}

@@ -52,6 +52,11 @@ extends:
     # transformWebConfig: false     # si Web.config no tiene variables que sustituir
     # enableUatRestriction: true    # deploy restringido por IP → aprobación UAT → deploy abierto
 
+    # Rutas del sitio que el deploy no copia ni borra:
+    # deploySkipPaths:
+    #   - 'uploads'
+    #   - 'App_Data/logs'
+
     # Puntos de extensión opcionales (no se permiten checkout, download,
     # publish, template ni tareas de artefactos):
     # preBuildSteps:

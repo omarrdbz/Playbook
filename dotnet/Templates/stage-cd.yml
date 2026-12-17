@@ -34,6 +34,10 @@ parameters:
       - NTLM
       - Basic
 
+  - name: deploySkipPaths
+    type: object
+    default: []
+
   - name: healthCheckEndpoint
     type: string
     default: ''
@@ -138,6 +142,7 @@ stages:
                     backupPath: ${{ parameters.backupPath }}
                     msdeployPath: ${{ parameters.msdeployPath }}
                     webDeployConnectionMode: ${{ parameters.webDeployConnectionMode }}
+                    deploySkipPaths: ${{ parameters.deploySkipPaths }}
                     healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
                     healthCheckRetries: ${{ parameters.healthCheckRetries }}
                     healthCheckDelaySeconds: ${{ parameters.healthCheckDelaySeconds }}

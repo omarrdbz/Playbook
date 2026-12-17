@@ -9,13 +9,13 @@ Templates centralizadas de CI/CD para apps .NET y .NET Framework, APIs Node/Expr
 ## Estructura
 
 ```
-dotnet/ | dotnet-framework/ | express-api/ | react-front/
+dotnet/ | dotnet-framework/ | express-api/ | react-front/ | genexus/
 ├── main.yml              CI + CD
-├── buildvalidation.yml   Validación de PR (branch policy)
+├── buildvalidation.yml   Validación de PR (branch policy; no aplica a genexus/)
 ├── rollback.yml          Restaurar el último backup
 ├── examples/             azure-pipelines.yml, -pr.yml y -rollback.yml para el repo de la app
 ├── Templates/            Stages y steps (CI, CD, build validation, backup, integridad, extensiones)
-└── Pipeline/             Pipelines originales, que aún llaman a las templates directamente (no aplica a dotnet-framework/)
+└── Pipeline/             Pipelines originales, que aún llaman a las templates directamente (no aplica a dotnet-framework/ ni genexus/)
 sql/
 ├── main.yml              CI → paquete → CD
 ├── pr.yml                Validación de PR
@@ -67,6 +67,7 @@ extends:
 | `healthCheckEndpoint` | `''` (raíz de `SiteUrl`) | Ruta que se agrega a `SiteUrl` para el health check. |
 | `healthCheckRetries` | `6` | Intentos del health check. |
 | `deployServer`, `enableAutoRollback` | ver `main.yml` | Ajustes del CD. |
+| `deploySkipPaths` | `[]` | Rutas o archivos del sitio que Web Deploy no copia ni borra (ver abajo). |
 | `transformAppSettings` (.NET) | `true` | `false` si appsettings.json no tiene variables que sustituir; si no, FileTransform falla con "Changes are already present in the package". |
 | `transformWebConfig` (.NET Framework) | `true` | Lo mismo para Web.config (appSettings, connectionStrings y configSections). |
 
@@ -96,6 +97,32 @@ Requisitos:
 - El health check acepta cualquier respuesta menor a 500, así que el 403 que devuelve el bloqueo no lo hace fallar.
 - `preDeploySteps` y `postDeploySteps` corren en los dos deploys.
 - Si se rechaza la aprobación, el sitio queda restringido con la versión nueva: correr el rollback para volver a la anterior.
+
+## Exclusiones del deploy (`deploySkipPaths`)
+
+Todos los CD a IIS (no SQL) aceptan una lista de rutas que Web Deploy salta: no las copia desde el artefacto ni las borra o sobrescribe en el servidor. Sirve para carpetas que solo existen en el servidor (archivos subidos, logs) o archivos que se administran a mano.
+
+```yaml
+deploySkipPaths:
+  - 'uploads'           # carpeta en la raíz del sitio
+  - 'App_Data/logs'     # subcarpeta
+  - 'robots.txt'        # archivo
+  - 'logs/*.log'        # * es comodín dentro de un nombre
+```
+
+- Las rutas son relativas a la raíz del sitio; `/` y `\` son equivalentes.
+- Cada ruta genera `-skip:objectName=dirPath` y `-skip:objectName=filePath` con una expresión anclada al final de la ruta, así que también coincide con una carpeta o archivo del mismo nombre en una subcarpeta con esa misma terminación.
+- No admite comas (Web Deploy las usa como separador).
+- Solo aplica al deploy; el backup y el rollback siguen respaldando y restaurando el sitio completo.
+
+## GeneXus
+
+`genexus/` es para apps GeneXus sin GeneXus Server: los desarrolladores compilan en sus equipos y versionan la salida en el repo. Solo tiene `main.yml` y `rollback.yml` (no hay build validation).
+
+- El CI no compila: hace checkout, copia la salida con `CopyFiles` sin lo que no se despliega, valida que el artefacto no quede vacío, calcula la integridad y la procedencia (`technology: genexus-precompiled`) y publica.
+- `sourceFolder` indica la carpeta de la salida si no está en la raíz. `packageContents` define qué entra al artefacto (sintaxis de `Contents` de CopyFiles); por default excluye `.git`, `Pipelines/`, `*.yml`, `tests/` y `docs/`. Si se cambia, se reemplaza la lista completa.
+- El punto de extensión del CI es `postBuildSteps` (después de copiar, antes del hash).
+- El CD y el rollback son los de .NET Framework: `transformWebConfig`, `enableUatRestriction` y `deploySkipPaths` funcionan igual.
 
 ## Archivo .env (API y front)
 
@@ -164,7 +191,7 @@ En cada environment de prod de Azure DevOps: **Approvals and checks → Required
 | Environment | Rutas |
 |---|---|
 | Apps (`PROD_<artifactName>`) | `<stack>/main.yml` y `<stack>/rollback.yml` |
-| Deploy restringido (`PROD_<artifactName>_RESTRICTED`) | `dotnet-framework/main.yml` |
+| Deploy restringido (`PROD_<artifactName>_RESTRICTED`) | `dotnet-framework/main.yml` o `genexus/main.yml` |
 | Base (`PROD_BD`) | `sql/main.yml` |
 | Pérdida de datos (`PROD_BD_DataLoss`) | `sql/main.yml` (si no, queda como puerta trasera) |
 

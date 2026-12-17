@@ -25,6 +25,13 @@ parameters:
       - NTLM
       - Basic
 
+  # Rutas o archivos del sitio que Web Deploy no toca (ni copia ni borra).
+  # Relativas a la raíz del sitio; * es comodín dentro de un nombre.
+  # Ej.: ['uploads', 'App_Data/logs', 'Web.config', 'logs/*.log']
+  - name: deploySkipPaths
+    type: object
+    default: []
+
   - name: healthCheckEndpoint
     type: string
     default: ''
@@ -361,13 +368,29 @@ steps:
         $destination = "-dest:contentPath=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
       }
 
+      # Exclusiones del parámetro deploySkipPaths: cada ruta (relativa a la raíz
+      # del sitio) se convierte en una regla -skip para carpeta y para archivo.
+      $skipArgs = @()
+      foreach ($entry in ("$env:DEPLOY_SKIP_PATHS" -split ';')) {
+        $relative = $entry.Trim().Trim('\', '/')
+        if ([string]::IsNullOrWhiteSpace($relative)) { continue }
+        if ($relative -match ',') {
+          throw "deploySkipPaths no admite comas: '$relative'"
+        }
+        $segments = $relative -split '[\\/]+' | ForEach-Object {
+          [regex]::Escape($_).Replace('\ ', '\s').Replace('\*', '[^\\/]*')
+        }
+        $regex = '[\\/]' + ($segments -join '[\\/]') + '$'
+        $skipArgs += "-skip:objectName=dirPath,absolutePath=$regex"
+        $skipArgs += "-skip:objectName=filePath,absolutePath=$regex"
+        Write-Host "  Excluir:     $relative"
+      }
+
       $msdeployArgs = @(
         "-verb:sync"
         "-source:contentPath=`"$artifactPath`""
         $destination
-        # Excluir del deploy (y de la limpieza) una carpeta que solo existe en el servidor.
-        # Descomentar y ajustar la expresión regular si se necesita (ej. uploads o logs de iisnode):
-        # "-skip:objectName=dirPath,absolutePath=.*\\uploads$"
+        $skipArgs
         "-enableRule:AppOffline"
         "-enableRule:DoNotDeleteRule"
         "-allowUntrusted"
@@ -387,6 +410,7 @@ steps:
       Write-Host "✅ Deploy completado exitosamente via Web Deploy"
     displayName: '🚀 Deploy — Web Deploy (msdeploy.exe)'
     env:
+      DEPLOY_SKIP_PATHS: ${{ join(';', parameters.deploySkipPaths) }}
       ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
         WEBDEPLOY_USER: $(username)
         WEBDEPLOY_PASSWORD: $(password)

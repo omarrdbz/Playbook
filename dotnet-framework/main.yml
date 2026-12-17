@@ -115,6 +115,13 @@ parameters:
     type: string
     default: ''
 
+  # Rutas o archivos del sitio que Web Deploy no toca (ni copia ni borra),
+  # relativas a la raíz del sitio; * es comodín dentro de un nombre.
+  # Ej.: ['uploads', 'App_Data/logs', 'logs/*.log']
+  - name: deploySkipPaths
+    type: object
+    default: []
+
   - name: healthCheckEndpoint
     type: string
     default: ''
@@ -201,6 +208,7 @@ stages:
         artifactName: ${{ parameters.artifactName }}
         deployServer: ${{ parameters.deployServer }}
         backupPath: ${{ coalesce(parameters.backupPath, format('C:\deploy-backups\{0}\{1}', parameters.artifactName, upper(parameters.environment))) }}
+        deploySkipPaths: ${{ parameters.deploySkipPaths }}
         healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
         healthCheckRetries: ${{ parameters.healthCheckRetries }}
         enableAutoRollback: ${{ parameters.enableAutoRollback }}
@@ -219,6 +227,7 @@ stages:
         artifactName: ${{ parameters.artifactName }}
         deployServer: ${{ parameters.deployServer }}
         backupPath: ${{ coalesce(parameters.backupPath, format('C:\deploy-backups\{0}\{1}', parameters.artifactName, upper(parameters.environment))) }}
+        deploySkipPaths: ${{ parameters.deploySkipPaths }}
         healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
         healthCheckRetries: ${{ parameters.healthCheckRetries }}
         enableAutoRollback: ${{ parameters.enableAutoRollback }}
@@ -259,6 +268,7 @@ stages:
         artifactName: ${{ parameters.artifactName }}
         deployServer: ${{ parameters.deployServer }}
         backupPath: ${{ coalesce(parameters.backupPath, format('C:\deploy-backups\{0}\{1}', parameters.artifactName, upper(parameters.environment))) }}
+        deploySkipPaths: ${{ parameters.deploySkipPaths }}
         healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
         healthCheckRetries: ${{ parameters.healthCheckRetries }}
         enableAutoRollback: ${{ parameters.enableAutoRollback }}

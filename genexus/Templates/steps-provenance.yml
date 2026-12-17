@@ -1,0 +1,209 @@
+# ==============================================================================
+# PROCEDENCIA SLSA (NIVEL 1) — atestación in-toto v1
+# ==============================================================================
+# Genera provenance.intoto.json: un Statement in-toto v1 con predicado de
+# procedencia SLSA v1 (https://slsa.dev/provenance/v1).
+#
+#   subject               Cada archivo del artefacto con su SHA256.
+#   buildDefinition       Tipo de build (template y stack), repo, rama, pipeline,
+#                         parámetros y dependencias resueltas: commit del código
+#                         y lockfiles del repo.
+#   runDetails            Plataforma (Azure DevOps, agente hospedado o propio),
+#                         ejecución (BuildId) y fechas.
+#
+# La atestación no va firmada (nivel 1). Si se agrega firma más adelante, se firma
+# este mismo archivo sin cambiar su formato.
+# ==============================================================================
+
+parameters:
+  - name: artifactName
+    type: string
+
+  # Carpeta cuyos archivos son los "subject" de la atestación.
+  - name: artifactPath
+    type: string
+
+  # Carpeta donde se escribe provenance.intoto.json (puede ser la misma).
+  - name: outputPath
+    type: string
+
+  - name: technology
+    type: string
+
+steps:
+  - powershell: |
+      $ErrorActionPreference = 'Stop'
+
+      function Get-Sha256([string]$path) {
+          return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+      }
+
+      # ConvertTo-Json de Windows PowerShell indenta de más: se genera compacto y se
+      # reindenta con 2 espacios.
+      function Format-Json([string]$json) {
+          $sb = [System.Text.StringBuilder]::new()
+          $level = 0; $inString = $false; $escaped = $false
+          for ($i = 0; $i -lt $json.Length; $i++) {
+              $c = $json[$i]
+              if ($inString) {
+                  [void]$sb.Append($c)
+                  if ($escaped) { $escaped = $false }
+                  elseif ($c -eq '\') { $escaped = $true }
+                  elseif ($c -eq '"') { $inString = $false }
+                  continue
+              }
+              switch ($c) {
+                  '"' { $inString = $true; [void]$sb.Append($c) }
+                  { $_ -eq '{' -or $_ -eq '[' } {
+                      $next = if ($i + 1 -lt $json.Length) { $json[$i + 1] } else { '' }
+                      if (($c -eq '{' -and $next -eq '}') -or ($c -eq '[' -and $next -eq ']')) {
+                          [void]$sb.Append($c).Append($next); $i++
+                      }
+                      else {
+                          $level++
+                          [void]$sb.Append($c).Append("`n").Append('  ' * $level)
+                      }
+                  }
+                  { $_ -eq '}' -or $_ -eq ']' } {
+                      $level--
+                      [void]$sb.Append("`n").Append('  ' * $level).Append($c)
+                  }
+                  ',' { [void]$sb.Append(",`n").Append('  ' * $level) }
+                  ':' { [void]$sb.Append(': ') }
+                  default { if (-not [char]::IsWhiteSpace($c)) { [void]$sb.Append($c) } }
+              }
+          }
+          return $sb.ToString()
+      }
+
+      # Una variable de Azure DevOps que no existe queda como el texto literal $(Nombre).
+      function Get-PipelineValue([string]$value) {
+          if ([string]::IsNullOrWhiteSpace($value) -or $value -match '^\$\(.+\)$') { return $null }
+          return $value
+      }
+
+      $outputFile   = 'provenance.intoto.json'
+      $artifactPath = (Resolve-Path -LiteralPath '${{ parameters.artifactPath }}').Path
+      $outputPath   = '${{ parameters.outputPath }}'
+      New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
+
+      # --- subject: cada archivo del artefacto ------------------------------------
+      $subjects = @(
+          Get-ChildItem -LiteralPath $artifactPath -Recurse -File -Force |
+              Where-Object { $_.Name -ne $outputFile } |
+              ForEach-Object {
+                  [ordered]@{
+                      name   = $_.FullName.Substring($artifactPath.Length).TrimStart('\', '/').Replace('\', '/')
+                      digest = [ordered]@{ sha256 = (Get-Sha256 $_.FullName) }
+                  }
+              } |
+              Sort-Object { $_.name }
+      )
+      if ($subjects.Count -eq 0) {
+          throw "El artefacto está vacío: $artifactPath"
+      }
+
+      # --- lockfiles del repo (dependencias resueltas) ----------------------------
+      $lockNames = @('packages.lock.json', 'packages.config', 'package-lock.json', 'yarn.lock', 'npm-shrinkwrap.json', 'pnpm-lock.yaml')
+      $skipDirs  = @('.git', 'node_modules', 'bin', 'obj', 'packages', 'dist', 'build')
+      $sourcesDir = (Resolve-Path -LiteralPath $env:BUILD_SOURCESDIRECTORY).Path
+      $lockFiles = [System.Collections.Generic.List[object]]::new()
+      $pending   = [System.Collections.Generic.Queue[string]]::new()
+      $pending.Enqueue($sourcesDir)
+      while ($pending.Count -gt 0) {
+          $dir = $pending.Dequeue()
+          foreach ($item in Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue) {
+              if ($item.PSIsContainer) {
+                  if ($skipDirs -notcontains $item.Name) { $pending.Enqueue($item.FullName) }
+              }
+              elseif ($lockNames -contains $item.Name) {
+                  $lockFiles.Add($item)
+              }
+          }
+      }
+
+      $repoUri    = Get-PipelineValue $env:BUILD_REPOSITORY_URI
+      $commit     = Get-PipelineValue $env:BUILD_SOURCEVERSION
+      $branch     = Get-PipelineValue $env:BUILD_SOURCEBRANCH
+      $collection = Get-PipelineValue $env:SYSTEM_COLLECTIONURI
+      $project    = Get-PipelineValue $env:SYSTEM_TEAMPROJECT
+
+      $dependencies = [System.Collections.Generic.List[object]]::new()
+      $dependencies.Add([ordered]@{
+          uri    = "git+$repoUri@$branch"
+          digest = [ordered]@{ gitCommit = $commit }
+      })
+
+      foreach ($lock in ($lockFiles | Sort-Object FullName)) {
+          $relative = $lock.FullName.Substring($sourcesDir.Length).TrimStart('\', '/').Replace('\', '/')
+          $dependencies.Add([ordered]@{
+              name   = $relative
+              uri    = "git+$repoUri@$branch#$relative"
+              digest = [ordered]@{ sha256 = (Get-Sha256 $lock.FullName) }
+          })
+      }
+
+      # --- plataforma y ejecución -------------------------------------------------
+      # Las imágenes de Microsoft definen ImageOS y sus agentes se llaman
+      # "Azure Pipelines N" o "Hosted Agent".
+      $msHosted  = [bool]$env:ImageOS -or ("$env:AGENT_NAME" -match '^(Azure Pipelines|Hosted Agent)')
+      $agentKind = if ($msHosted) { 'microsoft-hosted' } else { 'self-hosted' }
+      $buildUrl   = "$collection$([Uri]::EscapeDataString($project))/_build/results?buildId=$env:BUILD_BUILDID"
+
+      $startedOn = Get-PipelineValue $env:SYSTEM_PIPELINESTARTTIME
+      if ($startedOn) {
+          try { $startedOn = ([DateTimeOffset]::Parse($startedOn, [Globalization.CultureInfo]::InvariantCulture)).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+          catch { $startedOn = $null }
+      }
+
+      $internal = [ordered]@{
+          buildReason = $env:BUILD_REASON
+          agentName   = $env:AGENT_NAME
+          agentOS     = $env:AGENT_OS
+      }
+      if ($env:ImageOS)      { $internal.imageOS      = $env:ImageOS }
+      if ($env:ImageVersion) { $internal.imageVersion = $env:ImageVersion }
+
+      $metadata = [ordered]@{
+          invocationId = $buildUrl
+          finishedOn   = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+      }
+      if ($startedOn) { $metadata.Insert(1, 'startedOn', $startedOn) }
+
+      $statement = [ordered]@{
+          _type         = 'https://in-toto.io/Statement/v1'
+          subject       = $subjects
+          predicateType = 'https://slsa.dev/provenance/v1'
+          predicate     = [ordered]@{
+              buildDefinition = [ordered]@{
+                  buildType          = "${collection}DevOps/_git/pipeline-templates#${{ parameters.technology }}"
+                  externalParameters = [ordered]@{
+                      repository   = $repoUri
+                      ref          = $branch
+                      pipeline     = $env:SYSTEM_DEFINITIONNAME
+                      pipelineId   = $env:SYSTEM_DEFINITIONID
+                      artifactName = '${{ parameters.artifactName }}'
+                      technology   = '${{ parameters.technology }}'
+                  }
+                  internalParameters   = $internal
+                  resolvedDependencies = $dependencies
+              }
+              runDetails = [ordered]@{
+                  builder  = [ordered]@{
+                      id      = "${collection}#$agentKind"
+                      version = [ordered]@{ azurePipelinesAgent = "$env:AGENT_VERSION" }
+                  }
+                  metadata = $metadata
+              }
+          }
+      }
+
+      $provenancePath = Join-Path $outputPath $outputFile
+      $json = Format-Json ($statement | ConvertTo-Json -Depth 10 -Compress)
+      [System.IO.File]::WriteAllText($provenancePath, $json, [System.Text.UTF8Encoding]::new($false))
+
+      Write-Host "Procedencia SLSA generada: $provenancePath"
+      Write-Host "  Subjects:     $($subjects.Count) archivo(s)"
+      Write-Host "  Dependencias: $($dependencies.Count) (código y lockfiles)"
+      Write-Host "  Builder:      ${collection}#$agentKind"
+    displayName: '🧾 Generar procedencia SLSA (in-toto)'
