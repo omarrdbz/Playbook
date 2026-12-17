@@ -101,18 +101,6 @@ parameters:
     type: boolean
     default: true
 
-  # Despliegue restringido: agrega <ipSecurity> al Web.config para que solo
-  # entren las IPs de la variable MaintenanceAllowedIPs (y localhost).
-  - name: uatMode
-    type: boolean
-    default: false
-
-  # false = no generar backup; se usa el último que exista como punto de rollback
-  # (el que hizo el despliegue restringido).
-  - name: createBackup
-    type: boolean
-    default: true
-
 steps:
   # ==============================================================================
   # PASO 1: Descargar artefacto inmutable construido en CI
@@ -130,8 +118,8 @@ steps:
 
   # ==============================================================================
   # PASO 2: Transformación de Web.config
-  # Solo sustitución de variables: la transformación Web.<Configuración>.config
-  # ya se aplicó en el publish del CI.
+  # Solo sustitución de variables (appSettings y connectionStrings) con las
+  # variables del variable group; no se aplican transformaciones Web.*.config.
   # ==============================================================================
   - ${{ if eq(parameters.transformWebConfig, true) }}:
     - task: FileTransform@2
@@ -141,97 +129,6 @@ steps:
         enableXmlTransform: false
         xmlTargetFiles: 'Web.config'
         errorOnInvalidSubstitution: true
-
-  # ==============================================================================
-  # PASO 2.5: Restricción temporal por IP (solo uatMode)
-  # Requiere en el servidor el feature "IP and Domain Restrictions" de IIS y la
-  # sección system.webServer/security/ipSecurity desbloqueada.
-  # ==============================================================================
-  - ${{ if eq(parameters.uatMode, true) }}:
-    - powershell: |
-        $webConfig  = "$(Pipeline.Workspace)/${{ parameters.artifactName }}-$(Build.BuildNumber)-$(Build.SourceBranchName)/Web.config"
-        $allowedIPs = "$(MaintenanceAllowedIPs)"
-
-        if ([string]::IsNullOrWhiteSpace($allowedIPs) -or $allowedIPs.StartsWith('$(')) {
-          throw "La variable MaintenanceAllowedIPs está vacía. Configúrala en el Variable Group de UAT."
-        }
-        if (-not (Test-Path $webConfig)) {
-          throw "No se encontró Web.config en: $webConfig"
-        }
-
-        Write-Host "Aplicando restricción IP temporal en: $webConfig"
-        Write-Host "IPs permitidas: $allowedIPs"
-
-        $config = New-Object System.Xml.XmlDocument
-        $config.PreserveWhitespace = $true
-        $config.Load((Resolve-Path $webConfig).Path)
-
-        $configuration = $config.SelectSingleNode("/configuration")
-        if ($null -eq $configuration) {
-          throw "No se encontró el nodo <configuration> en Web.config."
-        }
-
-        $systemWebServer = $configuration.SelectSingleNode("system.webServer")
-        if ($null -eq $systemWebServer) {
-          $systemWebServer = $config.CreateElement("system.webServer")
-          $configuration.AppendChild($systemWebServer) | Out-Null
-        }
-
-        $security = $systemWebServer.SelectSingleNode("security")
-        if ($null -eq $security) {
-          $security = $config.CreateElement("security")
-          $systemWebServer.AppendChild($security) | Out-Null
-        }
-
-        $existingIpSecurity = $security.SelectSingleNode("ipSecurity")
-        if ($existingIpSecurity) {
-          Write-Host "Se encontró un nodo <ipSecurity> existente. Será reemplazado."
-          $security.RemoveChild($existingIpSecurity) | Out-Null
-        }
-
-        $ipSecurity = $config.CreateElement("ipSecurity")
-        $ipSecurity.SetAttribute("allowUnlisted", "false")
-        $ipSecurity.SetAttribute("denyAction", "Forbidden")
-        $ipSecurity.AppendChild($config.CreateElement("clear")) | Out-Null
-
-        function Add-AllowedIp([string]$ip, [string]$mask) {
-          $add = $config.CreateElement("add")
-          $add.SetAttribute("ipAddress", $ip)
-          if ($mask) { $add.SetAttribute("subnetMask", $mask) }
-          $add.SetAttribute("allowed", "true")
-          $ipSecurity.AppendChild($add) | Out-Null
-        }
-
-        # localhost, para pruebas locales desde el servidor
-        Add-AllowedIp "127.0.0.1"
-        Add-AllowedIp "::1"
-
-        $ipEntries = @($allowedIPs -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-        if ($ipEntries.Count -eq 0) {
-          throw "No se encontraron IPs válidas en MaintenanceAllowedIPs."
-        }
-
-        $parsed = $null
-        foreach ($entry in $ipEntries) {
-          # Formatos: 10.0.0.5  o  10.0.0.0/255.255.255.0
-          $parts = $entry -split "/"
-          if ($parts.Count -gt 2) {
-            throw "Formato inválido: $entry. Usa IP o IP/SubnetMask, ejemplo: 192.168.1.0/255.255.255.0"
-          }
-          foreach ($part in $parts) {
-            if (-not [System.Net.IPAddress]::TryParse($part.Trim(), [ref]$parsed)) {
-              throw "Formato inválido: $entry. Usa IP o IP/SubnetMask, ejemplo: 192.168.1.0/255.255.255.0"
-            }
-          }
-          if ($parts.Count -eq 2) { Add-AllowedIp $parts[0].Trim() $parts[1].Trim() }
-          else                    { Add-AllowedIp $entry }
-        }
-
-        $security.AppendChild($ipSecurity) | Out-Null
-        $config.Save((Resolve-Path $webConfig).Path)
-
-        Write-Host "✅ Restricción IP temporal aplicada a $($ipEntries.Count) entrada(s) más localhost."
-      displayName: '🔒 Activar restricción temporal por IP'
 
   # ==============================================================================
   # EXTENSIÓN: preDeploySteps — después de validar el artefacto, antes del backup y el deploy
@@ -244,127 +141,107 @@ steps:
   # ==============================================================================
   # PASO 3: Backup pre-deploy
   # ==============================================================================
-  - ${{ if eq(parameters.createBackup, true) }}:
-    - powershell: |
-        $msdeployExe  = "${{ parameters.msdeployPath }}"
-        $site         = "$(iisSite)"
-        $app          = "$(iisApp)"
-        $backupPath   = "${{ parameters.backupPath }}"
-        $deployServer = "${{ parameters.deployServer }}"
-        $mode         = "${{ parameters.webDeployConnectionMode }}"
-        $timestamp    = Get-Date -Format "yyyyMMdd-HHmmss"
-        $backupFile   = Join-Path $backupPath "backup-$timestamp.zip"
+  - powershell: |
+      $msdeployExe  = "${{ parameters.msdeployPath }}"
+      $site         = "$(iisSite)"
+      $app          = "$(iisApp)"
+      $backupPath   = "${{ parameters.backupPath }}"
+      $deployServer = "${{ parameters.deployServer }}"
+      $mode         = "${{ parameters.webDeployConnectionMode }}"
+      $timestamp    = Get-Date -Format "yyyyMMdd-HHmmss"
+      $backupFile   = Join-Path $backupPath "backup-$timestamp.zip"
 
-        if ([string]::IsNullOrWhiteSpace($deployServer)) {
-          $deployServer = "$(DeployServer)"
+      if ([string]::IsNullOrWhiteSpace($deployServer)) {
+        $deployServer = "$(DeployServer)"
+      }
+      if ([string]::IsNullOrWhiteSpace($deployServer) -or $deployServer.StartsWith('$(')) {
+        throw "DeployServer es requerido para backup remoto por Web Deploy."
+      }
+      foreach ($var in @{ iisSite = $site; iisApp = $app }.GetEnumerator()) {
+        if ([string]::IsNullOrWhiteSpace($var.Value) -or $var.Value.StartsWith('$(')) {
+          throw "La variable '$($var.Key)' no está definida en el Variable Group."
         }
-        if ([string]::IsNullOrWhiteSpace($deployServer) -or $deployServer.StartsWith('$(')) {
-          throw "DeployServer es requerido para backup remoto por Web Deploy."
+      }
+      if (-not (Test-Path $msdeployExe)) {
+        throw "msdeploy.exe no encontrado en: $msdeployExe."
+      }
+
+      $computerName = "https://$deployServer`:8172/MSDeploy.axd?site=$site"
+
+      Write-Host "URL: $computerName"
+      Write-Host "Modo: $mode"
+
+      New-Item -ItemType Directory -Path $backupPath -Force | Out-Null
+
+      if ($mode -eq "Basic") {
+        if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD) -or $env:WEBDEPLOY_USER.StartsWith('$(') -or $env:WEBDEPLOY_PASSWORD.StartsWith('$(')) {
+          throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
         }
-        foreach ($var in @{ iisSite = $site; iisApp = $app }.GetEnumerator()) {
-          if ([string]::IsNullOrWhiteSpace($var.Value) -or $var.Value.StartsWith('$(')) {
-            throw "La variable '$($var.Key)' no está definida en el Variable Group."
+
+        Write-Host "Password WebDeploy recibido: sí"
+
+        $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
+      }
+      else {
+        Write-Host "Autenticación: NTLM"
+
+        $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
+      }
+
+      $msdeployArgs = @(
+        "-verb:sync"
+        $source
+        "-dest:package=`"$backupFile`""
+        "-allowUntrusted"
+        "-retryAttempts:2"
+        "-retryInterval:3000"
+      )
+
+      Write-Host "Ejecutando msdeploy para generar backup..."
+      Write-Host "Archivo destino backup: $backupFile"
+
+      & $msdeployExe @msdeployArgs
+
+      if ($LASTEXITCODE -eq 0) {
+        Write-Host "✅ Backup remoto creado: $backupFile"
+        Write-Host "##vso[task.setvariable variable=LastBackupPath]$backupFile"
+      }
+      else {
+        Write-Host "⚠️ No se pudo crear backup remoto. Si es primer deploy, puede ser esperado."
+        Write-Host "##vso[task.setvariable variable=LastBackupPath]"
+      }
+
+    displayName: '💾 Backup Pre-Deploy'
+    env:
+      ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
+        WEBDEPLOY_USER: $(username)
+        WEBDEPLOY_PASSWORD: $(password)
+
+  # ============================================================================
+  # PASO 4: Limpiar backups antiguos (retención rotativa)
+  # ============================================================================
+  - powershell: |
+      $backupPath = "${{ parameters.backupPath }}"
+      $maxBackups = ${{ parameters.maxBackups }}
+
+      if (Test-Path $backupPath) {
+        $backups  = Get-ChildItem $backupPath -File -Filter "backup-*.zip" | Sort-Object CreationTime -Descending
+        $toDelete = $backups | Select-Object -Skip $maxBackups
+        if ($toDelete) {
+          $toDelete | ForEach-Object {
+            Write-Host "  🗑️ Eliminando: $($_.Name)"
+            Remove-Item $_.FullName -Recurse -Force
           }
-        }
-        if (-not (Test-Path $msdeployExe)) {
-          throw "msdeploy.exe no encontrado en: $msdeployExe."
-        }
-
-        $computerName = "https://$deployServer`:8172/MSDeploy.axd?site=$site"
-
-        Write-Host "URL: $computerName"
-        Write-Host "Modo: $mode"
-
-        New-Item -ItemType Directory -Path $backupPath -Force | Out-Null
-
-        if ($mode -eq "Basic") {
-          if ([string]::IsNullOrWhiteSpace($env:WEBDEPLOY_USER) -or [string]::IsNullOrWhiteSpace($env:WEBDEPLOY_PASSWORD) -or $env:WEBDEPLOY_USER.StartsWith('$(') -or $env:WEBDEPLOY_PASSWORD.StartsWith('$(')) {
-            throw "webDeployConnectionMode=Basic requiere WebDeployUser y WebDeployPassword para backup remoto."
-          }
-
-          Write-Host "Password WebDeploy recibido: sí"
-
-          $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",userName=`"$env:WEBDEPLOY_USER`",password=`"$env:WEBDEPLOY_PASSWORD`",authType=`"Basic`""
-        }
-        else {
-          Write-Host "Autenticación: NTLM"
-
-          $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
-        }
-
-        $msdeployArgs = @(
-          "-verb:sync"
-          $source
-          "-dest:package=`"$backupFile`""
-          "-allowUntrusted"
-          "-retryAttempts:2"
-          "-retryInterval:3000"
-        )
-
-        Write-Host "Ejecutando msdeploy para generar backup..."
-        Write-Host "Archivo destino backup: $backupFile"
-
-        & $msdeployExe @msdeployArgs
-
-        if ($LASTEXITCODE -eq 0) {
-          Write-Host "✅ Backup remoto creado: $backupFile"
-          Write-Host "##vso[task.setvariable variable=LastBackupPath]$backupFile"
-        }
-        else {
-          Write-Host "⚠️ No se pudo crear backup remoto. Si es primer deploy, puede ser esperado."
-          Write-Host "##vso[task.setvariable variable=LastBackupPath]"
-        }
-
-      displayName: '💾 Backup Pre-Deploy'
-      env:
-        ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
-          WEBDEPLOY_USER: $(username)
-          WEBDEPLOY_PASSWORD: $(password)
-
-    # ============================================================================
-    # PASO 4: Limpiar backups antiguos (retención rotativa)
-    # ============================================================================
-    - powershell: |
-        $backupPath = "${{ parameters.backupPath }}"
-        $maxBackups = ${{ parameters.maxBackups }}
-
-        if (Test-Path $backupPath) {
-          $backups  = Get-ChildItem $backupPath -File -Filter "backup-*.zip" | Sort-Object CreationTime -Descending
-          $toDelete = $backups | Select-Object -Skip $maxBackups
-          if ($toDelete) {
-            $toDelete | ForEach-Object {
-              Write-Host "  🗑️ Eliminando: $($_.Name)"
-              Remove-Item $_.FullName -Recurse -Force
-            }
-            Write-Host "✅ Backups retenidos: $maxBackups"
-          } else {
-            Write-Host "✅ Dentro del límite de retención ($($backups.Count)/$maxBackups)"
-          }
+          Write-Host "✅ Backups retenidos: $maxBackups"
         } else {
-          New-Item -ItemType Directory -Path $backupPath -Force | Out-Null
-          Write-Host "📁 Directorio de backups creado: $backupPath"
+          Write-Host "✅ Dentro del límite de retención ($($backups.Count)/$maxBackups)"
         }
-      displayName: '🧹 Limpiar Backups Antiguos'
-      continueOnError: true
-
-  # Sin backup nuevo: el punto de rollback es el último backup existente
-  # (el del despliegue restringido, que guardó la versión anterior).
-  - ${{ if eq(parameters.createBackup, false) }}:
-    - powershell: |
-        $backupPath = "${{ parameters.backupPath }}"
-        $latest = $null
-        if (Test-Path $backupPath) {
-          $latest = Get-ChildItem $backupPath -File -Filter "backup-*.zip" | Sort-Object CreationTime -Descending | Select-Object -First 1
-        }
-        if ($latest) {
-          Write-Host "Punto de rollback: $($latest.FullName)"
-          Write-Host "##vso[task.setvariable variable=LastBackupPath]$($latest.FullName)"
-        }
-        else {
-          Write-Host "##vso[task.logissue type=warning]No hay backups en $backupPath; el auto-rollback no tendrá desde dónde restaurar."
-          Write-Host "##vso[task.setvariable variable=LastBackupPath]"
-        }
-      displayName: '💾 Localizar backup previo (sin backup nuevo)'
+      } else {
+        New-Item -ItemType Directory -Path $backupPath -Force | Out-Null
+        Write-Host "📁 Directorio de backups creado: $backupPath"
+      }
+    displayName: '🧹 Limpiar Backups Antiguos'
+    continueOnError: true
 
   # ==============================================================================
   # PASO 5: Verificar que el sitio IIS existe
@@ -736,7 +613,6 @@ steps:
       Write-Host "  Website:      $(iisApp)"
       Write-Host "  Site URL:     $(SiteUrl)"
       Write-Host "  Artifact:     ${{ parameters.artifactName }}"
-      Write-Host "  Restricción:  ${{ parameters.uatMode }} (solo IPs de MaintenanceAllowedIPs)"
       Write-Host "  Build Number: $(Build.BuildNumber)"
       Write-Host "  Branch:       $(Build.SourceBranchName)"
       Write-Host "  Deployed By:  $(Build.RequestedFor)"

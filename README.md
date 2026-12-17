@@ -122,7 +122,7 @@ deploySkipPaths:
 - El CI no compila: hace checkout, copia la salida con `CopyFiles` sin lo que no se despliega, valida que el artefacto no quede vacío, calcula la integridad y la procedencia (`technology: genexus-precompiled`) y publica.
 - `sourceFolder` indica la carpeta de la salida si no está en la raíz. `packageContents` define qué entra al artefacto (sintaxis de `Contents` de CopyFiles); por default excluye `.git`, `Pipelines/`, `*.yml`, `tests/` y `docs/`. Si se cambia, se reemplaza la lista completa.
 - El punto de extensión del CI es `postBuildSteps` (después de copiar, antes del hash).
-- El CD y el rollback son los de .NET Framework: `transformWebConfig`, `enableUatRestriction` y `deploySkipPaths` funcionan igual.
+- El CD y el rollback son los de .NET Framework sin la liberación UAT: `transformWebConfig` y `deploySkipPaths` funcionan igual.
 
 ## Archivo .env (API y front)
 
@@ -191,7 +191,7 @@ En cada environment de prod de Azure DevOps: **Approvals and checks → Required
 | Environment | Rutas |
 |---|---|
 | Apps (`PROD_<artifactName>`) | `<stack>/main.yml` y `<stack>/rollback.yml` |
-| Deploy restringido (`PROD_<artifactName>_RESTRICTED`) | `dotnet-framework/main.yml` o `genexus/main.yml` |
+| Deploy restringido (`PROD_<artifactName>_RESTRICTED`) | `dotnet-framework/main.yml` |
 | Base (`PROD_BD`) | `sql/main.yml` |
 | Pérdida de datos (`PROD_BD_DataLoss`) | `sql/main.yml` (si no, queda como puerta trasera) |
 

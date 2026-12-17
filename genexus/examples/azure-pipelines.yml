@@ -50,7 +50,6 @@ extends:
     artifactName: 'MiAppGx'
     # sourceFolder: 'web'           # si la salida compilada no está en la raíz del repo
     # transformWebConfig: false     # si Web.config no tiene variables que sustituir
-    # enableUatRestriction: true    # deploy restringido por IP → aprobación UAT → deploy abierto
 
     # Lista completa de lo que entra al artefacto (reemplaza el default):
     # packageContents: |

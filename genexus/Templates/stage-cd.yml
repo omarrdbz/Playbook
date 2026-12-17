@@ -115,20 +115,6 @@ parameters:
     type: boolean
     default: true
 
-  # Despliegue restringido por IP (ver steps-cd-iis.yml, PASO 2.5)
-  - name: uatMode
-    type: boolean
-    default: false
-
-  - name: createBackup
-    type: boolean
-    default: true
-
-  # Variable group con MaintenanceAllowedIPs. Obligatorio si uatMode es true.
-  - name: variableGroupUAT
-    type: string
-    default: ''
-
 stages:
   - stage: CD_${{ parameters.environment }}
     displayName: 'CD — Deploy to ${{ parameters.environment }}'
@@ -137,8 +123,6 @@ stages:
     variables:
       - group: ${{ parameters.variableGroupCD }}
       - group: ${{ parameters.variableGroupSecrets }}
-      - ${{ if ne(parameters.variableGroupUAT, '') }}:
-        - group: ${{ parameters.variableGroupUAT }}
     pool:
       name: ${{ parameters.pool }}
     jobs:
@@ -174,5 +158,3 @@ stages:
                     preDeploySteps: ${{ parameters.preDeploySteps }}
                     postDeploySteps: ${{ parameters.postDeploySteps }}
                     transformWebConfig: ${{ parameters.transformWebConfig }}
-                    uatMode: ${{ parameters.uatMode }}
-                    createBackup: ${{ parameters.createBackup }}
