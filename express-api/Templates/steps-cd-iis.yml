@@ -25,10 +25,15 @@ parameters:
       - NTLM
       - Basic
 
-  # Rutas o archivos del sitio que Web Deploy no toca (ni copia ni borra).
-  # Relativas a la raíz del sitio; * es comodín dentro de un nombre.
-  # Ej.: ['uploads', 'App_Data/logs', 'Web.config', 'logs/*.log']
+  # Rutas o archivos que el deploy no copia ni borra. Relativas a la raíz
+  # del sitio; * es comodín dentro de un nombre. Ej.: ['uploads', '*.zip']
   - name: deploySkipPaths
+    type: object
+    default: []
+
+  # Rutas o archivos que no van en el backup ni se tocan al restaurarlo
+  # (auto-rollback). Mismo formato que deploySkipPaths. Ej.: ['*.pdf', '*.zip']
+  - name: backupSkipPaths
     type: object
     default: []
 
@@ -180,13 +185,13 @@ steps:
         $source = "-source:iisApp=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
       }
 
-      # Exclusiones de deploySkipPaths (mismas reglas que el deploy)
+      # Exclusiones de backupSkipPaths
       $skipArgs = @()
-      foreach ($entry in ("$env:DEPLOY_SKIP_PATHS" -split ';')) {
+      foreach ($entry in ("$env:SKIP_PATHS" -split ';')) {
         $relative = $entry.Trim().Trim('\', '/')
         if ([string]::IsNullOrWhiteSpace($relative)) { continue }
         if ($relative -match ',') {
-          throw "deploySkipPaths no admite comas: '$relative'"
+          throw "Las rutas de skip no admiten comas: '$relative'"
         }
         $segments = $relative -split '[\\/]+' | ForEach-Object {
           [regex]::Escape($_).Replace('\ ', '\s').Replace('\*', '[^\\/]*')
@@ -223,7 +228,7 @@ steps:
 
     displayName: '💾 Backup Pre-Deploy'
     env:
-      DEPLOY_SKIP_PATHS: ${{ join(';', parameters.deploySkipPaths) }}
+      SKIP_PATHS: ${{ join(';', parameters.backupSkipPaths) }}
       ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
         WEBDEPLOY_USER: $(username)
         WEBDEPLOY_PASSWORD: $(password)
@@ -383,14 +388,14 @@ steps:
         $destination = "-dest:contentPath=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
       }
 
-      # Exclusiones del parámetro deploySkipPaths: cada ruta (relativa a la raíz
-      # del sitio) se convierte en una regla -skip para carpeta y para archivo.
+      # Exclusiones de deploySkipPaths: cada ruta (relativa a la raíz del sitio)
+      # se convierte en una regla -skip para carpeta y para archivo.
       $skipArgs = @()
-      foreach ($entry in ("$env:DEPLOY_SKIP_PATHS" -split ';')) {
+      foreach ($entry in ("$env:SKIP_PATHS" -split ';')) {
         $relative = $entry.Trim().Trim('\', '/')
         if ([string]::IsNullOrWhiteSpace($relative)) { continue }
         if ($relative -match ',') {
-          throw "deploySkipPaths no admite comas: '$relative'"
+          throw "Las rutas de skip no admiten comas: '$relative'"
         }
         $segments = $relative -split '[\\/]+' | ForEach-Object {
           [regex]::Escape($_).Replace('\ ', '\s').Replace('\*', '[^\\/]*')
@@ -424,7 +429,7 @@ steps:
       Write-Host "✅ Deploy completado exitosamente via Web Deploy"
     displayName: '🚀 Deploy — Web Deploy (msdeploy.exe)'
     env:
-      DEPLOY_SKIP_PATHS: ${{ join(';', parameters.deploySkipPaths) }}
+      SKIP_PATHS: ${{ join(';', parameters.deploySkipPaths) }}
       ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
         WEBDEPLOY_USER: $(username)
         WEBDEPLOY_PASSWORD: $(password)
@@ -555,13 +560,13 @@ steps:
             $destination = "-dest:iisApp=`"$site`",computerName=`"$computerName`",authType=`"NTLM`""
           }
 
-          # Exclusiones de deploySkipPaths (mismas reglas que el deploy)
+          # Exclusiones de backupSkipPaths
           $skipArgs = @()
-          foreach ($entry in ("$env:DEPLOY_SKIP_PATHS" -split ';')) {
+          foreach ($entry in ("$env:SKIP_PATHS" -split ';')) {
             $relative = $entry.Trim().Trim('\', '/')
             if ([string]::IsNullOrWhiteSpace($relative)) { continue }
             if ($relative -match ',') {
-              throw "deploySkipPaths no admite comas: '$relative'"
+              throw "Las rutas de skip no admiten comas: '$relative'"
             }
             $segments = $relative -split '[\\/]+' | ForEach-Object {
               [regex]::Escape($_).Replace('\ ', '\s').Replace('\*', '[^\\/]*')
@@ -598,7 +603,7 @@ steps:
       }
     displayName: '🩺 Health Check + Auto-Rollback'
     env:
-      DEPLOY_SKIP_PATHS: ${{ join(';', parameters.deploySkipPaths) }}
+      SKIP_PATHS: ${{ join(';', parameters.backupSkipPaths) }}
       ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
         WEBDEPLOY_USER: $(username)
         WEBDEPLOY_PASSWORD: $(password)

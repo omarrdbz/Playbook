@@ -67,7 +67,7 @@ extends:
 | `healthCheckEndpoint` | `''` (raíz de `SiteUrl`) | Ruta que se agrega a `SiteUrl` para el health check. |
 | `healthCheckRetries` | `6` | Intentos del health check. |
 | `deployServer`, `enableAutoRollback` | ver `main.yml` | Ajustes del CD. |
-| `deploySkipPaths` | `[]` | Rutas o archivos del sitio que Web Deploy no copia ni borra (ver abajo). |
+| `deploySkipPaths`, `backupSkipPaths` | `[]` | Rutas que el deploy o el backup saltan (ver abajo). |
 | `transformAppSettings` (.NET) | `true` | `false` si appsettings.json no tiene variables que sustituir; si no, FileTransform falla con "Changes are already present in the package". |
 | `transformWebConfig` (.NET Framework) | `true` | Lo mismo para Web.config (appSettings, connectionStrings y configSections). |
 
@@ -98,22 +98,32 @@ Requisitos:
 - `preDeploySteps` y `postDeploySteps` corren en los dos deploys.
 - Si se rechaza la aprobación, el sitio queda restringido con la versión nueva: correr el rollback para volver a la anterior.
 
-## Exclusiones del deploy (`deploySkipPaths`)
+## Exclusiones del deploy y del backup (`deploySkipPaths`, `backupSkipPaths`)
 
-Todos los CD a IIS (no SQL) aceptan una lista de rutas que Web Deploy salta: no las copia desde el artefacto ni las borra o sobrescribe en el servidor. Sirve para carpetas que solo existen en el servidor (archivos subidos, logs) o archivos que se administran a mano.
+Todos los CD a IIS (no SQL) aceptan dos listas de rutas, independientes entre sí:
+
+| Parámetro | Aplica a | Para qué |
+|---|---|---|
+| `deploySkipPaths` | Deploy: no copia ni borra esas rutas | Contenido que no se debe desplegar o que solo existe en el servidor. |
+| `backupSkipPaths` | Backup y restauración (auto-rollback y rollback manual): no las respalda ni las toca al restaurar | Archivos que no deben inflar el backup. |
+
+Si algo no debe desplegarse ni respaldarse, va en las dos listas:
 
 ```yaml
 deploySkipPaths:
-  - 'uploads'           # carpeta en la raíz del sitio
-  - 'App_Data/logs'     # subcarpeta
-  - 'robots.txt'        # archivo
-  - 'logs/*.log'        # * es comodín dentro de un nombre
+  - 'uploads'
+  - '*.zip'
+backupSkipPaths:
+  - 'uploads'
+  - '*.pdf'             # se despliega, pero no se respalda
+  - '*.zip'
 ```
 
-- Las rutas son relativas a la raíz del sitio; `/` y `\` son equivalentes.
-- Cada ruta genera `-skip:objectName=dirPath` y `-skip:objectName=filePath` con una expresión anclada al final de la ruta, así que también coincide con una carpeta o archivo del mismo nombre en una subcarpeta con esa misma terminación.
-- No admite comas (Web Deploy las usa como separador).
-- También aplica al backup pre-deploy, al auto-rollback y al rollback manual: esas rutas no se respaldan ni se restauran, así que el rollback no regresa ni borra, por ejemplo, archivos subidos después del backup. En `azure-pipelines-rollback.yml` hay que poner la misma lista que en `azure-pipelines.yml`.
+- Las rutas son relativas a la raíz del sitio; `/` y `\` son equivalentes; `*` es comodín dentro de un nombre. Cada una genera `-skip:objectName=dirPath` y `-skip:objectName=filePath` con una expresión anclada solo al final, así que también coincide en subcarpetas (`*.pdf` aplica a cualquier `.pdf`).
+- No admiten comas (Web Deploy las usa como separador).
+- La restauración salta lo mismo que el backup, así que un rollback no borra ni regresa esas rutas: se queda lo que haya en el servidor.
+- Una ruta solo en `deploySkipPaths` sí se respalda y se restaura: un rollback la regresa a como estaba en el backup. Para contenido propio del servidor (ej. archivos subidos) conviene ponerla en las dos.
+- `azure-pipelines-rollback.yml` debe llevar el mismo `backupSkipPaths` que `azure-pipelines.yml`.
 
 ## GeneXus
 

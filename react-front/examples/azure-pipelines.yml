@@ -49,10 +49,16 @@ extends:
     # relativo a esta carpeta.
     # workingDirectory: 'miapp.ui'
 
-    # Rutas del sitio que el deploy no copia ni borra:
+    # Lo que el deploy no copia ni borra:
     # deploySkipPaths:
     #   - 'uploads'
-    #   - 'App_Data/logs'
+    #   - '*.zip'
+
+    # Lo que no va en el backup ni se restaura (repetir aquí lo que tampoco
+    # deba respaldarse, ej. *.zip):
+    # backupSkipPaths:
+    #   - '*.pdf'
+    #   - '*.zip'
 
     # Puntos de extensión opcionales (no se permiten checkout, download,
     # publish, template ni tareas de artefactos):

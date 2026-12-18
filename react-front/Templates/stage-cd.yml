@@ -38,6 +38,10 @@ parameters:
     type: object
     default: []
 
+  - name: backupSkipPaths
+    type: object
+    default: []
+
   - name: healthCheckEndpoint
     type: string
     default: ''
@@ -136,6 +140,7 @@ stages:
                     msdeployPath: ${{ parameters.msdeployPath }}
                     webDeployConnectionMode: ${{ parameters.webDeployConnectionMode }}
                     deploySkipPaths: ${{ parameters.deploySkipPaths }}
+                    backupSkipPaths: ${{ parameters.backupSkipPaths }}
                     healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
                     healthCheckRetries: ${{ parameters.healthCheckRetries }}
                     healthCheckDelaySeconds: ${{ parameters.healthCheckDelaySeconds }}
