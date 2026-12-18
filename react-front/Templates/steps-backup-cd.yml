@@ -26,6 +26,11 @@ parameters:
       - NTLM
       - Basic
 
+  # Rutas que no se respaldan ni se restauran (ver deploySkipPaths en main.yml)
+  - name: deploySkipPaths
+    type: object
+    default: []
+
   - name: healthCheckEndpoint
     type: string
     default: ''
@@ -223,10 +228,28 @@ steps:
         $destination = "-dest:iisApp=`"$app`",computerName=`"$computerName`",authType=`"NTLM`""
       }
 
+      # Exclusiones de deploySkipPaths (mismas reglas que el deploy)
+      $skipArgs = @()
+      foreach ($entry in ("$env:DEPLOY_SKIP_PATHS" -split ';')) {
+        $relative = $entry.Trim().Trim('\', '/')
+        if ([string]::IsNullOrWhiteSpace($relative)) { continue }
+        if ($relative -match ',') {
+          throw "deploySkipPaths no admite comas: '$relative'"
+        }
+        $segments = $relative -split '[\\/]+' | ForEach-Object {
+          [regex]::Escape($_).Replace('\ ', '\s').Replace('\*', '[^\\/]*')
+        }
+        $regex = '[\\/]' + ($segments -join '[\\/]') + '$'
+        $skipArgs += "-skip:objectName=dirPath,absolutePath=$regex"
+        $skipArgs += "-skip:objectName=filePath,absolutePath=$regex"
+        Write-Host "Excluir: $relative"
+      }
+
       $restoreArgs = @(
         "-verb:sync"
         "-source:package=`"$backupFile`""
         $destination
+        $skipArgs
         "-enableRule:AppOffline"
         "-allowUntrusted"
         "-retryAttempts:2"
@@ -245,6 +268,7 @@ steps:
       Write-Host "✅ Backup restaurado exitosamente."
     displayName: '🔄 Restaurar último backup'
     env:
+      DEPLOY_SKIP_PATHS: ${{ join(';', parameters.deploySkipPaths) }}
       ${{ if eq(parameters.webDeployConnectionMode, 'Basic') }}:
         WEBDEPLOY_USER: $(username)
         WEBDEPLOY_PASSWORD: $(password)

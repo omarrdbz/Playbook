@@ -113,7 +113,7 @@ deploySkipPaths:
 - Las rutas son relativas a la raíz del sitio; `/` y `\` son equivalentes.
 - Cada ruta genera `-skip:objectName=dirPath` y `-skip:objectName=filePath` con una expresión anclada al final de la ruta, así que también coincide con una carpeta o archivo del mismo nombre en una subcarpeta con esa misma terminación.
 - No admite comas (Web Deploy las usa como separador).
-- Solo aplica al deploy; el backup y el rollback siguen respaldando y restaurando el sitio completo.
+- También aplica al backup pre-deploy, al auto-rollback y al rollback manual: esas rutas no se respaldan ni se restauran, así que el rollback no regresa ni borra, por ejemplo, archivos subidos después del backup. En `azure-pipelines-rollback.yml` hay que poner la misma lista que en `azure-pipelines.yml`.
 
 ## GeneXus
 

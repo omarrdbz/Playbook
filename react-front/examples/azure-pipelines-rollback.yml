@@ -34,3 +34,6 @@ extends:
     environment: ${{ parameters.environment }}
     appName: 'miapp-front'
     artifactName: 'MiAppFront'
+    # Misma lista que deploySkipPaths en azure-pipelines.yml (no se restauran):
+    # deploySkipPaths:
+    #   - 'uploads'

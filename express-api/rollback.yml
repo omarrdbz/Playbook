@@ -64,6 +64,11 @@ parameters:
     type: string
     default: ''
 
+  # La misma lista que en main.yml: estas rutas no se restauran.
+  - name: deploySkipPaths
+    type: object
+    default: []
+
   - name: healthCheckEndpoint
     type: string
     default: ''
@@ -81,6 +86,7 @@ stages:
       variableGroupSecrets: ${{ coalesce(parameters.variableGroupSecrets, format('vg-{0}-secrets-{1}', parameters.appName, parameters.environment)) }}
       deployServer: ${{ parameters.deployServer }}
       backupPath: ${{ coalesce(parameters.backupPath, format('C:\deploy-backups\{0}\{1}', parameters.artifactName, upper(parameters.environment))) }}
+      deploySkipPaths: ${{ parameters.deploySkipPaths }}
       healthCheckEndpoint: ${{ parameters.healthCheckEndpoint }}
       healthCheckRetries: ${{ parameters.healthCheckRetries }}
       enableHealthCheck: true
